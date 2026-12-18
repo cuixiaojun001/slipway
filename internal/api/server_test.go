@@ -309,8 +309,12 @@ func TestEnvEndpoints(t *testing.T) {
 }
 
 func seedRunning(t *testing.T, st *store.Store, projectID int64, image string) *store.Deployment {
+	return seedRunningAt(t, st, projectID, image, 3000)
+}
+
+func seedRunningAt(t *testing.T, st *store.Store, projectID int64, image string, port int) *store.Deployment {
 	t.Helper()
-	d, err := st.CreateDeployment(context.Background(), projectID, store.SourceTarball, "", "next", 3000)
+	d, err := st.CreateDeployment(context.Background(), projectID, store.SourceTarball, "", "next", port)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -331,8 +335,9 @@ func TestRollback(t *testing.T) {
 	if rec := h.do("POST", "/projects/my-app/rollback", "", true); rec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("rollback without history: %d %s", rec.Code, rec.Body)
 	}
-	older := seedRunning(t, h.store, p.ID, "registry.local/slipway/prj-1:d1")
-	seedRunning(t, h.store, p.ID, "registry.local/slipway/prj-1:d2")
+	// Records from before ports were stored only carry the framework.
+	older := seedRunningAt(t, h.store, p.ID, "registry.local/slipway/prj-1:d1", 0)
+	seedRunning(t, h.store, p.ID, "registry/local/slipway/prj-1:d2")
 
 	rec := h.do("POST", "/projects/my-app/rollback", "", true)
 	if rec.Code != http.StatusAccepted {
@@ -341,6 +346,20 @@ func TestRollback(t *testing.T) {
 	d := waitForStatus(t, h.store, decodeID(t, rec.Body.String()), store.StatusRunning)
 	if d.Image != "registry.local/slipway/prj-1:d1" {
 		t.Fatalf("rollback should pick the previous image, got %s", d.Image)
+	}
+
+	// A failed newest attempt rolls forward to the latest running image again.
+	failed, _ := h.store.CreateDeployment(context.Background(), p.ID, store.SourceTarball, "", "next", 3000)
+	if err := h.store.SetDeploymentStatus(context.Background(), failed.ID, store.StatusFailed, "boom"); err != nil {
+		t.Fatal(err)
+	}
+	rec = h.do("POST", "/projects/my-app/rollback", "", true)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("rollback after failure: %d %s", rec.Code, rec.Body)
+	}
+	d = waitForStatus(t, h.store, decodeID(t, rec.Body.String()), store.StatusRunning)
+	if d.Image != "registry.local/slipway/prj-1:d1" {
+		t.Fatalf("rollback after failure should restore the latest running image, got %s", d.Image)
 	}
 
 	rec = h.do("POST", "/projects/my-app/rollback", fmt.Sprintf(`{"toDeploymentId":%d}`, older.ID), true)

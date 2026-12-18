@@ -1,57 +1,87 @@
 # Slipway
 
-**几分钟内把 AI 写出来的应用上线。** Slipway 是一个自托管的开源平台：把一个代码目录——比如 Claude Code、Cursor、Bolt、Lovable 生成的那种——变成一个可以通过 URL 访问的运行中应用。底层以 [KubeVela](https://kubevela.io) 作为交付控制平面。
+**几分钟内把 AI 写出来的应用上线。** Slipway 是一个自托管的开源平台：把一个代码目录，或者 Bolt、Lovable 导出的 zip，变成一个可以通过 URL 访问的运行中应用。底层以 [KubeVela](https://kubevela.io) 作为交付控制平面。
 
-> 当前状态：早期开发中。v1 的目标是 CLI 优先的核心闭环：安装、部署、状态、日志、数据库。
+> 当前状态：早期。v1 核心闭环已端到端验证：在全新的 Ubuntu 服务器上一条命令安装，通过命令行或网页面板部署，挂载数据库、回滚、删除。
 
 ## 为什么做这个
 
-AI 编程工具让任何人都能写出能跑的代码，但"在我电脑上能跑"不等于"能分享给别人"。Slipway 就是替没有运维背景的人补上这一段：服务器上一条命令装好平台，笔记本上一条命令把应用发上线。
+AI 编程工具让任何人都能写出能跑的代码，但"在我电脑上能跑"不等于"能分享给别人"。Slipway 替没有运维背景的人补上这一段：服务器上一条命令装好平台，部署只是拖一个 zip 或者一句 `slipway deploy`。
+
+## 功能
+
+- **网页面板**（仿 Vercel）：项目列表、拖拽 zip 部署、实时构建日志、回滚、环境变量、一键数据库、删除项目。
+- **命令行**：`login`、`deploy`、`status`、`logs`、`db create`、`env`、`rollback`、`delete`。
+- **AI agent**：`slipway mcp` 把同样的能力以 [Model Context Protocol](https://modelcontextprotocol) 工具的形式开放，Claude Code、Cursor 可以直接替你上线。
+- **框架识别**：Next.js、Vite、Node、FastAPI、Flask、Streamlit 和纯 HTML 站点自动识别；项目里有 `Dockerfile` 则优先使用。
+- **数据**：一条命令为项目创建独立的 Postgres 数据库，并注入 `DATABASE_URL`。
+- **HTTPS**：安装时提供邮箱，每个应用自动获得 Let's Encrypt 证书。
 
 ## 工作原理
 
 ```
-安装脚本 ─▶ k3s ─▶ KubeVela ─▶ Slipway addon（server、Postgres、BuildKit、registry）
+安装脚本 ─▶ k3s ─▶ KubeVela ─▶ Slipway addon（server + 面板、Postgres、带 registry sidecar 的 BuildKit）
 
-CLI ──HTTP + token──▶ server ──client-go──▶ OAM Application、Ingress、Secret
+CLI / 面板 / MCP ──HTTP + token──▶ server ──client-go──▶ Ingress、Secret、KubeVela Application
+                                        └──BuildKit──▶ 镜像 ──▶ 集群内 registry
 ```
 
-- **识别**：自动识别 Next.js、Vite、Node、FastAPI/Flask、Streamlit 项目；如果有自己的 `Dockerfile` 就优先使用。
-- **构建**：在集群内用 BuildKit 构建，笔记本上除了 CLI 什么都不用装。
-- **交付**：每个项目对应一个 KubeVela `Application`，运行时状态以集群为准。
-- **数据**：一条命令创建 Postgres 数据库，并把 `DATABASE_URL` 注入应用。
+运行时状态以集群为准；server 只在 SQLite 里保存产品记录（项目、部署、变量）。
 
-## 快速开始（v1，开发中）
+## 快速开始
 
 ```bash
-# 在一台全新的 Ubuntu 22.04 / 24.04 服务器上
-curl -fsSL https://raw.githubusercontent.com/cuixiaojun001/slipway/main/install/install.sh | bash
+# 在一台全新的 Ubuntu 22.04 / 24.04 服务器上（2 核 4G）
+curl -fsSL https://raw.githubusercontent.com/cuixiaojun001/slipway/main/install/install.sh | sudo bash
 
-# 在你的笔记本上
-slipway login https://<服务器地址> --token <token>
-cd my-app && slipway deploy
-slipway db create
+# 使用自己的域名并自动 HTTPS
+curl -fsSL https://raw.githubusercontent.com/cuixiaojun001/slipway/main/install/install.sh \
+  | sudo bash -s -- --domain slipway.example.com --email you@example.com
+
+# 国内网络，加一个 Docker Hub 镜像源
+  ... | sudo bash -s -- --mirror https://docker.1ms.run
 ```
+
+安装脚本会打印面板地址（`http://slipway.<host>`）、API 地址和 token。用 token 登录面板，把 zip 拖到 **Add Project** 即可；或者使用命令行：
+
+```bash
+slipway login http://api.<host> --token <token>
+cd my-app && slipway deploy      # 上传目录、在集群内构建、打印 URL
+slipway env set OPENAI_API_KEY=sk-...   # 下次部署时注入
+slipway db create                # 为这个项目创建 Postgres，并注入 DATABASE_URL
+slipway rollback                 # 回到上一次成功的构建
+slipway delete my-app            # 删除应用、历史和数据库
+```
+
+没有域名时，应用通过 `http://<项目名>.<服务器IP>.nip.io` 访问，试用足够。
+
+## 让 AI agent 来部署
+
+```bash
+claude mcp add slipway -- slipway mcp
+```
+
+工具包括 `list_projects`、`deploy`、`project_status`、`deployment_logs`、`database_create`、`env_set`、`rollback`。让 agent"用 Slipway 把这个目录上线"，它会完成部署、等待滚动结束并返回 URL。
 
 ## 本地开发
 
 需要先安装 Docker、[k3d](https://k3d.io)、`kubectl`、`vela` CLI 和 Go：
 
 ```bash
-hack/dev/up.sh                      # 创建 k3d 集群、安装 KubeVela、启用 addon、构建本地 server 镜像
+DOCKER_MIRROR=docker.1ms.run hack/dev/up.sh   # 创建 k3d 集群、安装 KubeVela、启用 addon、构建本地 server
 ./bin/slipway login http://api.127.0.0.1.nip.io --token devtoken
 cd examples/next-app && ../../bin/slipway deploy
-curl http://next-app.127.0.0.1.nip.io/
+open http://slipway.127.0.0.1.nip.io
 ```
 
-国内网络下，先给 BuildKit 配一个 Docker Hub 镜像源：`DOCKER_MIRROR=docker.1ms.run hack/dev/up.sh`。
+设置 `BASE_DOMAIN=<局域网IP>.nip.io` 后，同一 Wi-Fi 下的手机也能访问应用。面板代码在 `web/`（Vite + React），会内嵌进 server 二进制；修改后在 `web/` 里执行 `npm run build`。
 
 ## 路线图
 
-- [ ] v1 核心闭环：安装、部署、状态、日志、数据库
-- [ ] Web 界面
-- [ ] 导入 Bolt / Lovable 导出包；MCP server，让 AI agent 直接部署
-- [ ] 多集群、团队协作、自定义域名
+- [ ] 推送代码自动部署
+- [ ] 团队与多用户
+- [ ] 通过 KubeVela 策略实现多集群交付
+- [ ] Linux / macOS 的 CLI 安装包
 
 ## 许可证
 

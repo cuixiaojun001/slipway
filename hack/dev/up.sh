@@ -13,6 +13,8 @@ CLUSTER="${CLUSTER:-slipway}"
 TOKEN="${SLIPWAY_TOKEN:-devtoken}"
 PG_PASSWORD="${SLIPWAY_POSTGRES_PASSWORD:-devpgpass}"
 IMAGE="localhost:5000/slipway/server:dev"
+# Apps answer at <project>.<BASE_DOMAIN>; set BASE_DOMAIN to <LAN-IP>.nip.io to demo from a phone.
+BASE_DOMAIN="${BASE_DOMAIN:-127.0.0.1.nip.io}"
 
 if ! k3d cluster list "$CLUSTER" | grep -q "^$CLUSTER"; then
   echo "==> creating k3d cluster $CLUSTER"
@@ -34,7 +36,7 @@ kubectl -n slipway create secret generic slipway-secrets \
   --from-literal=SLIPWAY_POSTGRES_PASSWORD="$PG_PASSWORD" \
   --dry-run=client -o yaml | kubectl apply -f -
 kubectl -n slipway create configmap slipway-config \
-  --from-literal=SLIPWAY_BASE_DOMAIN=127.0.0.1.nip.io \
+  --from-literal=SLIPWAY_BASE_DOMAIN="$BASE_DOMAIN" \
   --from-literal=SLIPWAY_INGRESS_CLASS=traefik \
   --from-literal=SLIPWAY_TLS=false \
   --from-literal=SLIPWAY_REGISTRY=localhost:5000 \
@@ -44,7 +46,7 @@ kubectl -n slipway create configmap slipway-config \
   --from-literal=SLIPWAY_POSTGRES_USER=postgres \
   --from-literal=SLIPWAY_POSTGRES_ADMIN_DB=postgres \
   --dry-run=client -o yaml | kubectl apply -f -
-cat <<'EOF' | kubectl apply -f -
+cat <<EOF | kubectl apply -f -
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -53,8 +55,8 @@ metadata:
 spec:
   ingressClassName: traefik
   rules:
-    - host: api.127.0.0.1.nip.io
-      http:
+    - host: api.${BASE_DOMAIN}
+      http: &paths
         paths:
           - path: /
             pathType: Prefix
@@ -63,6 +65,8 @@ spec:
                 name: slipway-server
                 port:
                   number: 8080
+    - host: slipway.${BASE_DOMAIN}
+      http: *paths
 EOF
 
 echo "==> enabling the slipway addon"
@@ -90,8 +94,9 @@ kubectl -n slipway wait --for=condition=Ready pod/slipway-postgres-0 --timeout=3
 
 echo
 echo "Slipway is running on k3d."
-echo "  API   : http://api.127.0.0.1.nip.io"
-echo "  Token : $TOKEN"
-echo "  Apps  : http://<project>.127.0.0.1.nip.io"
+echo "  Dashboard : http://slipway.$BASE_DOMAIN"
+echo "  API       : http://api.$BASE_DOMAIN"
+echo "  Token     : $TOKEN"
+echo "  Apps      : http://<project>.$BASE_DOMAIN"
 echo
-echo "Next: ./bin/slipway login http://api.127.0.0.1.nip.io --token $TOKEN"
+echo "Next: ./bin/slipway login http://api.$BASE_DOMAIN --token $TOKEN"

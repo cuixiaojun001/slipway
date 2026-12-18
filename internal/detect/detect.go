@@ -38,6 +38,21 @@ type Result struct {
 	ServerKind     string // ServerASGI or ServerWSGI for Python web apps
 }
 
+// DefaultPort returns the port a framework is served on; 0 when it depends on the image.
+func DefaultPort(framework Framework) int {
+	switch framework {
+	case Next, Node:
+		return 3000
+	case Vite, Static:
+		return 80
+	case PythonWeb:
+		return 8000
+	case Streamlit:
+		return 8501
+	}
+	return 0
+}
+
 // Detect inspects a source tree and decides how it should be built and served.
 func Detect(fsys fs.FS) (Result, error) {
 	if exists(fsys, "Dockerfile") {

@@ -204,7 +204,7 @@ fi
 
 API_TLS=""
 if [ "$TLS" = "true" ]; then
-  API_TLS=$(printf '  annotations:\n    cert-manager.io/cluster-issuer: letsencrypt-prod\n  tls:\n    - hosts: [api.%s]\n      secretName: slipway-api-tls' "$BASE_DOMAIN")
+  API_TLS=$(printf '  annotations:\n    cert-manager.io/cluster-issuer: letsencrypt-prod\n  tls:\n    - hosts: [api.%s, slipway.%s]\n      secretName: slipway-api-tls' "$BASE_DOMAIN" "$BASE_DOMAIN")
 fi
 cat <<INGRESS_EOF | kubectl apply -f -
 apiVersion: networking.k8s.io/v1
@@ -218,7 +218,7 @@ spec:
   rules:
     - host: api.$BASE_DOMAIN
       http:
-        paths:
+        paths: &paths
           - path: /
             pathType: Prefix
             backend:
@@ -226,6 +226,9 @@ spec:
                 name: slipway-server
                 port:
                   number: 8080
+    - host: slipway.$BASE_DOMAIN
+      http:
+        paths: *paths
 INGRESS_EOF
 
 # ---------------------------------------------------------------------------
@@ -260,6 +263,7 @@ fi
 log "Slipway is up"
 cat <<EOF
 
+  Dashboard   : $SCHEME://slipway.$BASE_DOMAIN
   API address : $SCHEME://api.$BASE_DOMAIN
   Token       : $TOKEN
   Apps        : $SCHEME://<project>.$BASE_DOMAIN

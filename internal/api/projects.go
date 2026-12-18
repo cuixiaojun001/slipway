@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/cuixiaojun001/slipway/internal/detect"
 	"github.com/cuixiaojun001/slipway/internal/store"
 )
 
@@ -130,11 +131,20 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnprocessableEntity, "no earlier running deployment to roll back to")
 		return
 	}
+	// Deployments recorded before ports were stored only know their framework.
+	port := target.Port
+	if port == 0 {
+		port = detect.DefaultPort(detect.Framework(target.Framework))
+	}
+	if port == 0 {
+		writeErr(w, http.StatusUnprocessableEntity, "deployment %d has no known port; deploy the project again first", target.ID)
+		return
+	}
 	if !s.beginDeploy(project.ID) {
 		writeErr(w, http.StatusConflict, "a deployment for %q is already in progress", project.Name)
 		return
 	}
-	d, err := s.store.CreateDeployment(r.Context(), project.ID, target.Source, target.GitURL, target.Framework, target.Port)
+	d, err := s.store.CreateDeployment(r.Context(), project.ID, target.Source, target.GitURL, target.Framework, port)
 	if err != nil {
 		s.endDeploy(project.ID)
 		writeErr(w, http.StatusInternalServerError, "create deployment: %v", err)
@@ -157,7 +167,7 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 			Project:       project,
 			DeploymentID:  d.ID,
 			Image:         target.Image,
-			Port:          target.Port,
+			Port:          port,
 			Logs:          logs,
 			MarkDeploying: func() { s.store.SetDeploymentStatus(ctx, d.ID, store.StatusDeploying, "") },
 		})
@@ -172,6 +182,8 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, newDeploymentView(d))
 }
 
+// pickRollbackTarget chooses the image to restore: the latest running deployment when the
+// newest attempt failed, otherwise the previous running deployment with a different image.
 func pickRollbackTarget(ds []store.Deployment, to int64) *store.Deployment {
 	if to != 0 {
 		for i := range ds {
@@ -181,13 +193,21 @@ func pickRollbackTarget(ds []store.Deployment, to int64) *store.Deployment {
 		}
 		return nil
 	}
-	if len(ds) == 0 {
+	var running []*store.Deployment
+	for i := range ds {
+		if ds[i].Status == store.StatusRunning && ds[i].Image != "" {
+			running = append(running, &ds[i])
+		}
+	}
+	if len(running) == 0 {
 		return nil
 	}
-	current := ds[0].Image
-	for i := 1; i < len(ds); i++ {
-		if ds[i].Status == store.StatusRunning && ds[i].Image != "" && ds[i].Image != current {
-			return &ds[i]
+	if len(ds) > 0 && ds[0].Status != store.StatusRunning {
+		return running[0]
+	}
+	for _, r := range running[1:] {
+		if r.Image != running[0].Image {
+			return r
 		}
 	}
 	return nil
