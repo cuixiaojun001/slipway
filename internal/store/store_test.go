@@ -59,7 +59,7 @@ func TestDeploymentLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	d, err := s.CreateDeployment(ctx, p.ID, SourceTarball, "", "next")
+	d, err := s.CreateDeployment(ctx, p.ID, SourceTarball, "", "next", 3000)
 	if err != nil {
 		t.Fatalf("CreateDeployment: %v", err)
 	}
@@ -98,7 +98,7 @@ func TestDeploymentLifecycle(t *testing.T) {
 func TestDeploymentRequiresProject(t *testing.T) {
 	ctx := context.Background()
 	s := newTestStore(t)
-	if _, err := s.CreateDeployment(ctx, 999, SourceTarball, "", "next"); err == nil {
+	if _, err := s.CreateDeployment(ctx, 999, SourceTarball, "", "next", 3000); err == nil {
 		t.Fatal("expected foreign key violation for unknown project")
 	}
 }

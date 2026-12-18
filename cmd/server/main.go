@@ -52,6 +52,7 @@ func run() error {
 			Registry:     env("SLIPWAY_REGISTRY", "registry.slipway.local:5000"),
 			BaseDomain:   baseDomain,
 			IngressClass: env("SLIPWAY_INGRESS_CLASS", "traefik"),
+			TLS:          os.Getenv("SLIPWAY_TLS") == "true",
 		}, st, kube)
 		if host := os.Getenv("SLIPWAY_POSTGRES_HOST"); host != "" {
 			prov = deployer.NewPostgresProvisioner(

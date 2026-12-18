@@ -18,9 +18,10 @@ const (
 	Node       Framework = "node"
 	PythonWeb  Framework = "python-web"
 	Streamlit  Framework = "streamlit"
+	Static     Framework = "static"
 )
 
-var ErrUnsupported = errors.New("detect: unsupported project (no Dockerfile, package.json or Python web app found)")
+var ErrUnsupported = errors.New("detect: unsupported project (no Dockerfile, package.json, index.html or Python web app found)")
 
 // ServerKind tells the build recipe which server to run for a Python web app.
 const (
@@ -43,10 +44,17 @@ func Detect(fsys fs.FS) (Result, error) {
 		return Result{Framework: Dockerfile, Port: dockerfilePort(fsys)}, nil
 	}
 	if pkg, ok := readPackageJSON(fsys); ok {
-		return detectNode(pkg, fsys)
+		if r, err := detectNode(pkg, fsys); err == nil {
+			return r, nil
+		}
 	}
 	if deps, ok := readPythonDeps(fsys); ok {
-		return detectPython(deps)
+		if r, err := detectPython(deps); err == nil {
+			return r, nil
+		}
+	}
+	if exists(fsys, "index.html") {
+		return Result{Framework: Static, Port: 80}, nil
 	}
 	return Result{}, ErrUnsupported
 }

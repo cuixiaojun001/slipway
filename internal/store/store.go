@@ -47,7 +47,25 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	if err := addColumnIfMissing(ctx, db, "deployments", "port", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return &Store{db: db}, nil
+}
+
+// addColumnIfMissing lets older databases pick up new columns without a rebuild.
+func addColumnIfMissing(ctx context.Context, db *sql.DB, table, column, definition string) error {
+	var count int
+	if err := db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, table, column).Scan(&count); err != nil {
+		return err
+	}
+	if count > 0 {
+		return nil
+	}
+	_, err := db.ExecContext(ctx, fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", table, column, definition))
+	return err
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -145,18 +163,19 @@ type Deployment struct {
 	GitURL       string
 	Image        string
 	Framework    string
+	Port         int
 	ErrorSummary string
 	CreatedAt    time.Time
 	FinishedAt   time.Time
 }
 
-const deploymentCols = `id, project_id, status, source, git_url, image, framework, error_summary, created_at, finished_at`
+const deploymentCols = `id, project_id, status, source, git_url, image, framework, port, error_summary, created_at, finished_at`
 
 func scanDeployment(row scanner) (*Deployment, error) {
 	var d Deployment
 	var created, finished string
 	err := row.Scan(&d.ID, &d.ProjectID, &d.Status, &d.Source, &d.GitURL, &d.Image,
-		&d.Framework, &d.ErrorSummary, &created, &finished)
+		&d.Framework, &d.Port, &d.ErrorSummary, &created, &finished)
 	if err != nil {
 		return nil, mapErr(err)
 	}
@@ -164,19 +183,20 @@ func scanDeployment(row scanner) (*Deployment, error) {
 	return &d, nil
 }
 
-func (s *Store) CreateDeployment(ctx context.Context, projectID int64, source, gitURL, framework string) (*Deployment, error) {
+func (s *Store) CreateDeployment(ctx context.Context, projectID int64, source, gitURL, framework string, port int) (*Deployment, error) {
 	d := &Deployment{
 		ProjectID: projectID,
 		Status:    StatusBuilding,
 		Source:    source,
 		GitURL:    gitURL,
 		Framework: framework,
+		Port:      port,
 		CreatedAt: time.Now(),
 	}
 	res, err := s.db.ExecContext(ctx,
-		`INSERT INTO deployments (project_id, status, source, git_url, framework, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?)`,
-		projectID, d.Status, source, gitURL, framework, formatTime(d.CreatedAt))
+		`INSERT INTO deployments (project_id, status, source, git_url, framework, port, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		projectID, d.Status, source, gitURL, framework, port, formatTime(d.CreatedAt))
 	if err != nil {
 		return nil, err
 	}
@@ -314,6 +334,17 @@ func (s *Store) SetEnvBinding(ctx context.Context, projectID int64, key, source,
 		`INSERT INTO env_bindings (project_id, key, source, value) VALUES (?, ?, ?, ?)
 		 ON CONFLICT(project_id, key) DO UPDATE SET source = excluded.source, value = excluded.value`,
 		projectID, key, source, value)
+	return err
+}
+
+func (s *Store) DeleteEnvBinding(ctx context.Context, projectID int64, key string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM env_bindings WHERE project_id = ? AND key = ?`, projectID, key)
+	return err
+}
+
+// DeleteProject removes the project; deployments, domains, services and bindings cascade.
+func (s *Store) DeleteProject(ctx context.Context, id int64) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM projects WHERE id = ?`, id)
 	return err
 }
 

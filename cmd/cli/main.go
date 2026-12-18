@@ -21,16 +21,20 @@ type config struct {
 }
 
 type project struct {
-	ID     int64  `json:"id"`
-	Name   string `json:"name"`
-	Host   string `json:"host"`
-	Status string `json:"status"`
+	ID          int64  `json:"id"`
+	Name        string `json:"name"`
+	Host        string `json:"host"`
+	URL         string `json:"url"`
+	Status      string `json:"status"`
+	TLS         bool   `json:"tls"`
+	HasDatabase bool   `json:"hasDatabase"`
 }
 
 type deployment struct {
 	ID        int64  `json:"id"`
 	Status    string `json:"status"`
 	Source    string `json:"source"`
+	Image     string `json:"image"`
 	Error     string `json:"error"`
 	LogsURL   string `json:"logsUrl"`
 	CreatedAt string `json:"createdAt"`
@@ -43,7 +47,7 @@ var rootCmd = &cobra.Command{
 }
 
 func init() {
-	rootCmd.AddCommand(loginCmd, deployCmd, statusCmd, logsCmd, dbCmd)
+	rootCmd.AddCommand(loginCmd, deployCmd, statusCmd, logsCmd, dbCmd, envCmd, rollbackCmd, deleteCmd, mcpCmd)
 }
 
 func main() {
@@ -100,7 +104,7 @@ type client struct {
 }
 
 func newClient(cfg config) *client {
-	return &client{base: strings.TrimRight(cfg.ServerURL, "/"), token: cfg.Token, http: &http.Client{Timeout: 0}}
+	return &client{base: strings.TrimRight(cfg.ServerURL, "/"), token: cfg.Token, http: &http.Client{}}
 }
 
 func (c *client) do(method, path, contentType string, body io.Reader) (*http.Response, error) {
@@ -150,6 +154,7 @@ func (c *client) json(method, path string, in, out any) error {
 	if out != nil {
 		return json.NewDecoder(resp.Body).Decode(out)
 	}
+	io.Copy(io.Discard, resp.Body)
 	return nil
 }
 
@@ -168,6 +173,17 @@ func (c *client) ensureProject(name string) (*project, error) {
 		return &p, nil
 	}
 	return nil, err
+}
+
+// projectName resolves the project an argument refers to, defaulting to the current directory.
+func projectName(args []string) string {
+	if len(args) == 1 {
+		return args[0]
+	}
+	if wd, err := os.Getwd(); err == nil {
+		return sanitizeName(wd)
+	}
+	return "app"
 }
 
 func sanitizeName(dir string) string {
@@ -189,6 +205,21 @@ func sanitizeName(dir string) string {
 		name = "app"
 	}
 	return name
+}
+
+// followDeployment streams a deployment's log until it ends and reports the outcome.
+func followDeployment(c *client, p *project, d deployment) error {
+	if err := streamLogs(c, d.LogsURL); err != nil {
+		return err
+	}
+	if err := c.json(http.MethodGet, fmt.Sprintf("/deployments/%d", d.ID), nil, &d); err != nil {
+		return err
+	}
+	if d.Status != "running" {
+		return fmt.Errorf("deployment %d %s: %s", d.ID, d.Status, d.Error)
+	}
+	fmt.Printf("\nlive at %s\n", p.URL)
+	return nil
 }
 
 func streamLogs(c *client, path string) error {
@@ -235,6 +266,8 @@ var (
 	tokenFlag string
 	repoFlag  string
 	nameFlag  string
+	yesFlag   bool
+	toFlag    int64
 )
 
 var loginCmd = &cobra.Command{
@@ -247,8 +280,8 @@ var loginCmd = &cobra.Command{
 		}
 		cfg := config{ServerURL: args[0], Token: tokenFlag}
 		c := newClient(cfg)
-		var projects []project
 		probe := &client{base: c.base, token: c.token, http: &http.Client{Timeout: 15 * time.Second}}
+		var projects []project
 		if err := probe.json(http.MethodGet, "/projects", nil, &projects); err != nil {
 			return fmt.Errorf("cannot reach %s: %w", cfg.ServerURL, err)
 		}
@@ -275,7 +308,7 @@ var statusCmd = &cobra.Command{
 			if err := c.json(http.MethodGet, "/projects/"+args[0], nil, &p); err != nil {
 				return err
 			}
-			fmt.Printf("%s\t%s\thttp://%s\n", p.Name, p.Status, p.Host)
+			fmt.Printf("%s\t%s\t%s\n", p.Name, p.Status, p.URL)
 			return nil
 		}
 		var ps []project
@@ -288,7 +321,7 @@ var statusCmd = &cobra.Command{
 		}
 		fmt.Println("NAME\tSTATUS\tURL")
 		for _, p := range ps {
-			fmt.Printf("%s\t%s\thttp://%s\n", p.Name, p.Status, p.Host)
+			fmt.Printf("%s\t%s\t%s\n", p.Name, p.Status, p.URL)
 		}
 		return nil
 	},
@@ -321,14 +354,7 @@ var dbCreateCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		name := ""
-		if len(args) == 1 {
-			name = args[0]
-		} else if wd, err := os.Getwd(); err == nil {
-			name = sanitizeName(wd)
-		} else {
-			name = sanitizeName(".")
-		}
+		name := projectName(args)
 		var out struct {
 			Kind     string `json:"kind"`
 			Database string `json:"database"`
@@ -343,7 +369,140 @@ var dbCreateCmd = &cobra.Command{
 	},
 }
 
+var envCmd = &cobra.Command{
+	Use:   "env",
+	Short: "Manage environment variables; they are injected on the next deploy",
+}
+
+var envListCmd = &cobra.Command{
+	Use:   "list [project]",
+	Short: "List the project's environment variables",
+	Args:  cobra.MaximumNArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		cfg, err := loadConfig()
+		if err != nil {
+			return err
+		}
+		var vars []struct {
+			Key    string `json:"key"`
+			Source string `json:"source"`
+			Value  string `json:"value"`
+		}
+		if err := newClient(cfg).json(http.MethodGet, "/projects/"+projectName(args)+"/env", nil, &vars); err != nil {
+			return err
+		}
+		if len(vars) == 0 {
+			fmt.Println("no environment variables")
+			return nil
+		}
+		for _, v := range vars {
+			if v.Source == "literal" {
+				fmt.Printf("%s=%s\n", v.Key, v.Value)
+				continue
+			}
+			fmt.Printf("%s  (injected from %s)\n", v.Key, v.Source)
+		}
+		return nil
+	},
+}
+
+var envSetCmd = &cobra.Command{
+	Use:   "set KEY=VALUE [project]",
+	Short: "Set an environment variable, e.g. OPENAI_API_KEY=sk-...",
+	Args:  cobra.RangeArgs(1, 2),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		key, value, ok := strings.Cut(args[0], "=")
+		if !ok || key == "" {
+			return fmt.Errorf("expected KEY=VALUE, got %q", args[0])
+		}
+		cfg, err := loadConfig()
+		if err != nil {
+			return err
+		}
+		name := projectName(args[1:])
+		if err := newClient(cfg).json(http.MethodPut, "/projects/"+name+"/env/"+key, map[string]string{"value": value}, nil); err != nil {
+			return err
+		}
+		fmt.Printf("set %s for %s; redeploy to apply\n", key, name)
+		return nil
+	},
+}
+
+var envUnsetCmd = &cobra.Command{
+	Use:   "unset KEY [project]",
+	Short: "Remove an environment variable",
+	Args:  cobra.RangeArgs(1, 2),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		cfg, err := loadConfig()
+		if err != nil {
+			return err
+		}
+		name := projectName(args[1:])
+		if err := newClient(cfg).json(http.MethodDelete, "/projects/"+name+"/env/"+args[0], nil, nil); err != nil {
+			return err
+		}
+		fmt.Printf("removed %s for %s; redeploy to apply\n", args[0], name)
+		return nil
+	},
+}
+
+var rollbackCmd = &cobra.Command{
+	Use:   "rollback [project] [--to deployment-id]",
+	Short: "Redeploy an earlier build; defaults to the previous running one",
+	Args:  cobra.MaximumNArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		cfg, err := loadConfig()
+		if err != nil {
+			return err
+		}
+		c := newClient(cfg)
+		name := projectName(args)
+		var p project
+		if err := c.json(http.MethodGet, "/projects/"+name, nil, &p); err != nil {
+			return err
+		}
+		body := map[string]any{}
+		if toFlag != 0 {
+			body["toDeploymentId"] = toFlag
+		}
+		var d deployment
+		if err := c.json(http.MethodPost, "/projects/"+name+"/rollback", body, &d); err != nil {
+			return err
+		}
+		fmt.Printf("rolling back %s (deployment %d)\n", name, d.ID)
+		return followDeployment(c, &p, d)
+	},
+}
+
+var deleteCmd = &cobra.Command{
+	Use:   "delete <project>",
+	Short: "Delete a project, its workload and its database",
+	Args:  cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		cfg, err := loadConfig()
+		if err != nil {
+			return err
+		}
+		name := args[0]
+		if !yesFlag {
+			fmt.Printf("Delete project %q including its deployment history and database? Type the project name to confirm: ", name)
+			var answer string
+			if _, err := fmt.Scanln(&answer); err != nil || answer != name {
+				return errors.New("aborted")
+			}
+		}
+		if err := newClient(cfg).json(http.MethodDelete, "/projects/"+name+"?confirm=true", nil, nil); err != nil {
+			return err
+		}
+		fmt.Printf("deleted %s\n", name)
+		return nil
+	},
+}
+
 func init() {
 	dbCmd.AddCommand(dbCreateCmd)
+	envCmd.AddCommand(envListCmd, envSetCmd, envUnsetCmd)
 	loginCmd.Flags().StringVar(&tokenFlag, "token", "", "API token printed by the installer")
+	deleteCmd.Flags().BoolVar(&yesFlag, "yes", false, "skip the confirmation prompt")
+	rollbackCmd.Flags().Int64Var(&toFlag, "to", 0, "deployment id to roll back to")
 }

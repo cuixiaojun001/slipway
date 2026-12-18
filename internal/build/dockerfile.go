@@ -41,6 +41,8 @@ func Dockerfile(fsys fs.FS, r detect.Result) (string, error) {
 		return pythonWebDockerfile(fsys, r), nil
 	case detect.Streamlit:
 		return streamlitDockerfile(fsys), nil
+	case detect.Static:
+		return staticDockerfile(), nil
 	case detect.Dockerfile:
 		return "", fmt.Errorf("build: project already has a Dockerfile")
 	}
@@ -77,16 +79,16 @@ func nodeLockfiles(fsys fs.FS) []string {
 func installCmd(fsys fs.FS, pm string) string {
 	switch pm {
 	case "pnpm":
-		return "corepack enable && pnpm install --frozen-lockfile"
+		return "--mount=type=cache,target=/root/.local/share/pnpm/store corepack enable && pnpm install --frozen-lockfile"
 	case "yarn":
-		return "corepack enable && yarn install --frozen-lockfile"
+		return "--mount=type=cache,target=/usr/local/share/.cache/yarn corepack enable && yarn install --frozen-lockfile"
 	case "bun":
-		return "bun install"
+		return "--mount=type=cache,target=/root/.bun/install/cache bun install"
 	default:
 		if has(fsys, "package-lock.json") {
-			return "npm ci"
+			return "--mount=type=cache,target=/root/.npm npm ci"
 		}
-		return "npm install"
+		return "--mount=type=cache,target=/root/.npm npm install"
 	}
 }
 
@@ -178,10 +180,10 @@ func pythonBase(fsys fs.FS, extra ...string) []string {
 		targets = append(targets, ".")
 	}
 	if len(targets) > 0 {
-		lines = append(lines, "RUN pip install --no-cache-dir "+strings.Join(targets, " "))
+		lines = append(lines, "RUN --mount=type=cache,target=/root/.cache/pip pip install "+strings.Join(targets, " "))
 	}
 	if len(extra) > 0 {
-		lines = append(lines, "RUN pip install --no-cache-dir "+strings.Join(extra, " "))
+		lines = append(lines, "RUN --mount=type=cache,target=/root/.cache/pip pip install "+strings.Join(extra, " "))
 	}
 	return lines
 }
@@ -215,4 +217,14 @@ func streamlitDockerfile(fsys fs.FS) string {
 	lines := pythonBase(fsys, "streamlit")
 	cmd := `CMD ["streamlit", "run", "` + entry + `", "--server.address", "0.0.0.0", "--server.port", "8501", "--server.headless", "true"]`
 	return render(append(lines, pythonTail(8501, cmd)...))
+}
+
+// staticDockerfile serves a plain HTML/CSS/JS site; NginxConf must be written into the context.
+func staticDockerfile() string {
+	return render([]string{
+		"FROM " + nginxImage,
+		"COPY . /usr/share/nginx/html",
+		"COPY " + NginxConfPath + " /etc/nginx/conf.d/default.conf",
+		"EXPOSE 80",
+	})
 }

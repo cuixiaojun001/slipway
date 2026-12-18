@@ -55,7 +55,7 @@ func TestNodeDockerfileWithScripts(t *testing.T) {
 	requireLines(t, df,
 		"FROM node:22-alpine",
 		"COPY package.json pnpm-lock.yaml ./",
-		"RUN corepack enable && pnpm install --frozen-lockfile",
+		"RUN --mount=type=cache,target=/root/.local/share/pnpm/store corepack enable && pnpm install --frozen-lockfile",
 		"RUN pnpm run build",
 		"USER node",
 		"EXPOSE 3000",
@@ -70,9 +70,9 @@ func TestNodeDockerfileNpmWithoutScripts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	requireLines(t, df, "RUN npm install", "CMD npm run start")
+	requireLines(t, df, "RUN --mount=type=cache,target=/root/.npm npm install", "CMD npm run start")
 	for _, l := range strings.Split(df, "\n") {
-		if strings.HasPrefix(l, "RUN ") && l != "RUN npm install" && !strings.HasPrefix(l, "RUN chown") {
+		if strings.HasPrefix(l, "RUN ") && !strings.HasPrefix(l, "RUN --mount=type=cache,target=/root/.npm npm install") && !strings.HasPrefix(l, "RUN chown") {
 			t.Errorf("Node app without a build script must not have a build step, found %q", l)
 		}
 	}
@@ -84,7 +84,7 @@ func TestNextDockerfileWithoutScriptsFallsBackToNextCli(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	requireLines(t, df, "RUN npm ci", "RUN npx next build", "CMD npx next start")
+	requireLines(t, df, "RUN --mount=type=cache,target=/root/.npm npm ci", "RUN npx next build", "CMD npx next start")
 }
 
 func TestViteDockerfile(t *testing.T) {
@@ -96,7 +96,7 @@ func TestViteDockerfile(t *testing.T) {
 	requireLines(t, df,
 		"FROM node:22-alpine AS build",
 		"COPY package.json yarn.lock ./",
-		"RUN corepack enable && yarn install --frozen-lockfile",
+		"RUN --mount=type=cache,target=/usr/local/share/.cache/yarn corepack enable && yarn install --frozen-lockfile",
 		"RUN yarn build",
 		"FROM nginx:alpine",
 		"COPY --from=build /app/dist /usr/share/nginx/html",
@@ -112,7 +112,7 @@ func TestPythonDockerfiles(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		requireLines(t, df, "FROM python:3.12-slim", "RUN pip install --no-cache-dir -r requirements.txt", "RUN pip install --no-cache-dir uvicorn", "USER app", "EXPOSE 8000", `CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]`)
+		requireLines(t, df, "FROM python:3.12-slim", "RUN --mount=type=cache,target=/root/.cache/pip pip install -r requirements.txt", "RUN --mount=type=cache,target=/root/.cache/pip pip install uvicorn", "USER app", "EXPOSE 8000", `CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]`)
 	})
 
 	t.Run("flask with app.py and pyproject", func(t *testing.T) {
@@ -121,7 +121,7 @@ func TestPythonDockerfiles(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		requireLines(t, df, "RUN pip install --no-cache-dir .", "RUN pip install --no-cache-dir gunicorn", `CMD ["gunicorn", "--bind", "0.0.0.0:8000", "app:app"]`)
+		requireLines(t, df, "RUN --mount=type=cache,target=/root/.cache/pip pip install .", "RUN --mount=type=cache,target=/root/.cache/pip pip install gunicorn", `CMD ["gunicorn", "--bind", "0.0.0.0:8000", "app:app"]`)
 	})
 
 	t.Run("streamlit picks streamlit_app.py", func(t *testing.T) {
@@ -132,6 +132,14 @@ func TestPythonDockerfiles(t *testing.T) {
 		}
 		requireLines(t, df, "EXPOSE 8501", `CMD ["streamlit", "run", "streamlit_app.py", "--server.address", "0.0.0.0", "--server.port", "8501", "--server.headless", "true"]`)
 	})
+}
+
+func TestStaticDockerfile(t *testing.T) {
+	df, err := Dockerfile(fstest.MapFS{}, detect.Result{Framework: detect.Static, Port: 80})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireLines(t, df, "FROM nginx:alpine", "COPY . /usr/share/nginx/html", "COPY "+NginxConfPath+" /etc/nginx/conf.d/default.conf", "EXPOSE 80")
 }
 
 func TestDockerfileRejectsExistingDockerfile(t *testing.T) {

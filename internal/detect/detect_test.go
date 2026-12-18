@@ -76,6 +76,16 @@ func TestDetect(t *testing.T) {
 			want: Result{Framework: PythonWeb, Port: 8000, ServerKind: ServerWSGI},
 		},
 		{
+			name:    "plain html site",
+			files:   map[string]string{"index.html": "<html><body>hi</body></html>", "style.css": ""},
+			want:    Result{Framework: Static, Port: 80},
+		},
+		{
+			name:    "html site with a dependency-less package.json falls back to static",
+			files:   map[string]string{"index.html": "<html></html>", "package.json": "{}"},
+			want:    Result{Framework: Static, Port: 80},
+		},
+		{
 			name:    "empty project",
 			files:   map[string]string{"README.md": "hi"},
 			wantErr: ErrUnsupported,

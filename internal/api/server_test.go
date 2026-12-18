@@ -28,6 +28,22 @@ type fakeDeployer struct {
 	started bool
 	image   string
 	err     error
+	deleted []string
+}
+
+func (f *fakeDeployer) Rollback(ctx context.Context, req RollbackRequest) error {
+	if req.MarkDeploying != nil {
+		req.MarkDeploying()
+	}
+	req.Logs.Printf("fake rollback to %s", req.Image)
+	return f.err
+}
+
+func (f *fakeDeployer) Delete(ctx context.Context, project *store.Project) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deleted = append(f.deleted, project.Name)
+	return nil
 }
 
 func (f *fakeDeployer) Deploy(ctx context.Context, req DeployRequest) (string, error) {
@@ -267,6 +283,94 @@ func TestGitDeployValidation(t *testing.T) {
 		if rec := h.do("POST", "/projects/my-app/deploy", body, true); rec.Code != http.StatusBadRequest {
 			t.Errorf("%s: %d %s", body, rec.Code, rec.Body)
 		}
+	}
+}
+
+func TestEnvEndpoints(t *testing.T) {
+	h := newHarness(t, &fakeDeployer{image: "img"})
+	h.createProject("my-app")
+
+	if rec := h.do("PUT", "/projects/my-app/env/OPENAI_API_KEY", `{"value":"sk-test"}`, true); rec.Code != http.StatusNoContent {
+		t.Fatalf("set env: %d %s", rec.Code, rec.Body)
+	}
+	if rec := h.do("PUT", "/projects/my-app/env/bad-key", `{"value":"x"}`, true); rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid key: %d", rec.Code)
+	}
+	rec := h.do("GET", "/projects/my-app/env", "", true)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"key":"OPENAI_API_KEY","source":"literal","value":"sk-test"`) {
+		t.Fatalf("list env: %d %s", rec.Code, rec.Body)
+	}
+	if rec := h.do("DELETE", "/projects/my-app/env/OPENAI_API_KEY", "", true); rec.Code != http.StatusNoContent {
+		t.Fatalf("delete env: %d", rec.Code)
+	}
+	if rec := h.do("GET", "/projects/my-app/env", "", true); strings.Contains(rec.Body.String(), "OPENAI_API_KEY") {
+		t.Fatalf("env should be empty after delete: %s", rec.Body)
+	}
+}
+
+func seedRunning(t *testing.T, st *store.Store, projectID int64, image string) *store.Deployment {
+	t.Helper()
+	d, err := st.CreateDeployment(context.Background(), projectID, store.SourceTarball, "", "next", 3000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetDeploymentImage(context.Background(), d.ID, image); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetDeploymentStatus(context.Background(), d.ID, store.StatusRunning, ""); err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+func TestRollback(t *testing.T) {
+	h := newHarness(t, &fakeDeployer{image: "img"})
+	h.createProject("my-app")
+	p, _ := h.store.GetProject(context.Background(), "my-app")
+
+	if rec := h.do("POST", "/projects/my-app/rollback", "", true); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("rollback without history: %d %s", rec.Code, rec.Body)
+	}
+	older := seedRunning(t, h.store, p.ID, "registry.local/slipway/prj-1:d1")
+	seedRunning(t, h.store, p.ID, "registry.local/slipway/prj-1:d2")
+
+	rec := h.do("POST", "/projects/my-app/rollback", "", true)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("rollback: %d %s", rec.Code, rec.Body)
+	}
+	d := waitForStatus(t, h.store, decodeID(t, rec.Body.String()), store.StatusRunning)
+	if d.Image != "registry.local/slipway/prj-1:d1" {
+		t.Fatalf("rollback should pick the previous image, got %s", d.Image)
+	}
+
+	rec = h.do("POST", "/projects/my-app/rollback", fmt.Sprintf(`{"toDeploymentId":%d}`, older.ID), true)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("rollback to id: %d %s", rec.Code, rec.Body)
+	}
+	d = waitForStatus(t, h.store, decodeID(t, rec.Body.String()), store.StatusRunning)
+	if d.Image != "registry.local/slipway/prj-1:d1" || d.Port != 3000 {
+		t.Fatalf("rollback to id mismatch: %+v", d)
+	}
+}
+
+func TestDeleteProject(t *testing.T) {
+	fake := &fakeDeployer{image: "img"}
+	h := newHarness(t, fake)
+	h.createProject("my-app")
+
+	if rec := h.do("DELETE", "/projects/my-app", "", true); rec.Code != http.StatusBadRequest {
+		t.Fatalf("delete without confirm: %d", rec.Code)
+	}
+	if rec := h.do("DELETE", "/projects/my-app?confirm=true", "", true); rec.Code != http.StatusNoContent {
+		t.Fatalf("delete: %d %s", rec.Code, rec.Body)
+	}
+	if _, err := h.store.GetProject(context.Background(), "my-app"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("project should be gone, got %v", err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if len(fake.deleted) != 1 || fake.deleted[0] != "my-app" {
+		t.Fatalf("workload delete not requested: %v", fake.deleted)
 	}
 }
 

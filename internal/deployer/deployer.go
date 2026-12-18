@@ -20,6 +20,7 @@ type Config struct {
 	Registry     string
 	BaseDomain   string
 	IngressClass string
+	TLS          bool
 }
 
 type Deployer struct {
@@ -45,7 +46,7 @@ func (d *Deployer) Deploy(ctx context.Context, req api.DeployRequest) (string, e
 		return "", err
 	}
 	req.Logs.Printf("building %s", image)
-	if err := Build(ctx, d.cfg.BuildKitAddr, req.Dir, dockerfile, image, req.Logs); err != nil {
+	if err := Build(ctx, d.cfg.BuildKitAddr, req.Dir, dockerfile, image, cleanProgress{req.Logs}); err != nil {
 		return "", fmt.Errorf("build: %w", err)
 	}
 	req.Logs.Printf("pushed %s", image)
@@ -53,37 +54,61 @@ func (d *Deployer) Deploy(ctx context.Context, req api.DeployRequest) (string, e
 	if req.MarkDeploying != nil {
 		req.MarkDeploying()
 	}
-	envKeys, err := d.kube.EnsureEnvSecret(ctx, req.Project.ID, d.store)
-	if err != nil {
-		return "", fmt.Errorf("env secret: %w", err)
+	return image, d.applyAndWait(ctx, req.Project, image, req.Detect.Port, req.Logs)
+}
+
+// Rollback re-applies an image that was built by an earlier deployment.
+func (d *Deployer) Rollback(ctx context.Context, req api.RollbackRequest) error {
+	if req.MarkDeploying != nil {
+		req.MarkDeploying()
 	}
-	ns := naming.Namespace(req.Project.ID)
-	host := req.Project.Name + "." + d.cfg.BaseDomain
-	if err := d.kube.EnsureIngress(ctx, ns, host, deploy.ComponentName, req.Detect.Port, d.cfg.IngressClass); err != nil {
-		return "", fmt.Errorf("ensure ingress: %w", err)
+	return d.applyAndWait(ctx, req.Project, req.Image, req.Port, req.Logs)
+}
+
+// Delete removes the Application and the project namespace, which cascades the rest.
+func (d *Deployer) Delete(ctx context.Context, project *store.Project) error {
+	return d.kube.DeleteProject(ctx, project.ID, project.Name)
+}
+
+// applyAndWait wires env, ingress and the Application, then waits until the new pods
+// actually receive traffic rather than trusting the previous endpoints.
+func (d *Deployer) applyAndWait(ctx context.Context, project *store.Project, image string, port int, logs *api.LogBuffer) error {
+	ns := naming.Namespace(project.ID)
+	before := d.kube.DeploymentGeneration(ctx, ns, deploy.ComponentName)
+
+	envKeys, err := d.kube.EnsureEnvSecret(ctx, project.ID, d.store)
+	if err != nil {
+		return fmt.Errorf("env secret: %w", err)
+	}
+	host := project.Name + "." + d.cfg.BaseDomain
+	if err := d.kube.EnsureIngress(ctx, ns, host, deploy.ComponentName, port, d.cfg.IngressClass, d.cfg.TLS); err != nil {
+		return fmt.Errorf("ensure ingress: %w", err)
 	}
 	app, err := deploy.Application(deploy.AppSpec{
-		ProjectID:   req.Project.ID,
-		ProjectName: req.Project.Name,
+		ProjectID:   project.ID,
+		ProjectName: project.Name,
 		Image:       image,
-		Port:        req.Detect.Port,
-		EnvSecret:   naming.EnvSecretName(req.Project.ID),
+		Port:        port,
+		EnvSecret:   naming.EnvSecretName(project.ID),
 		EnvKeys:     envKeys,
 	})
 	if err != nil {
-		return "", err
+		return err
 	}
 	if err := d.kube.ApplyApplication(ctx, ns, app); err != nil {
-		return "", fmt.Errorf("apply application: %w", err)
+		return fmt.Errorf("apply application: %w", err)
 	}
-	req.Logs.Printf("rolling out in namespace %s", ns)
-	if err := d.kube.WaitForApplication(ctx, ns, naming.AppName(req.Project.Name), 10*time.Minute, req.Logs); err != nil {
-		return "", err
+	logs.Printf("rolling out in namespace %s", ns)
+	if err := d.kube.WaitForApplication(ctx, ns, naming.AppName(project.Name), 10*time.Minute, logs); err != nil {
+		return err
+	}
+	if err := d.kube.WaitForRollout(ctx, ns, deploy.ComponentName, before, 10*time.Minute); err != nil {
+		return err
 	}
 	if err := d.kube.WaitForEndpoints(ctx, ns, deploy.ComponentName, 5*time.Minute); err != nil {
-		return "", err
+		return err
 	}
-	return image, nil
+	return d.store.UpsertDomain(ctx, project.ID, host, d.cfg.TLS)
 }
 
 // prepareContext returns the Dockerfile to build, generating one when the project has none.
@@ -95,7 +120,7 @@ func (d *Deployer) prepareContext(req api.DeployRequest) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if req.Detect.Framework == detect.Vite {
+	if req.Detect.Framework == detect.Vite || req.Detect.Framework == detect.Static {
 		if err := os.MkdirAll(filepath.Join(req.Dir, filepath.Dir(build.NginxConfPath)), 0o755); err != nil {
 			return "", err
 		}

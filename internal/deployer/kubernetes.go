@@ -104,8 +104,8 @@ func (k *Kube) EnsureEnvSecret(ctx context.Context, projectID int64, st *store.S
 	return keys, err
 }
 
-// EnsureIngress server-side-applies an Ingress that routes host to the component's Service.
-func (k *Kube) EnsureIngress(ctx context.Context, ns, host, service string, port int, ingressClass string) error {
+// EnsureIngress creates or updates the Ingress that routes host to the component's Service.
+func (k *Kube) EnsureIngress(ctx context.Context, ns, host, service string, port int, ingressClass string, tls bool) error {
 	pathType := networkingv1.PathTypePrefix
 	ing := &networkingv1.Ingress{
 		ObjectMeta: metav1.ObjectMeta{Name: service, Namespace: ns},
@@ -131,6 +131,11 @@ func (k *Kube) EnsureIngress(ctx context.Context, ns, host, service string, port
 	}
 	if ingressClass != "" {
 		ing.Spec.IngressClassName = &ingressClass
+	}
+	if tls {
+		// The installer sets up this cluster-issuer; cert-manager fills in the certificate.
+		ing.Annotations = map[string]string{"cert-manager.io/cluster-issuer": "letsencrypt-prod"}
+		ing.Spec.TLS = []networkingv1.IngressTLS{{Hosts: []string{host}, SecretName: host + "-tls"}}
 	}
 	client := k.client.NetworkingV1().Ingresses(ns)
 	if _, err := client.Get(ctx, service, metav1.GetOptions{}); apierrors.IsNotFound(err) {
@@ -196,6 +201,57 @@ func readyMessage(obj *unstructured.Unstructured) string {
 		}
 	}
 	return "Ready condition missing"
+}
+
+// DeploymentGeneration returns the workload's current generation, or 0 before it exists.
+func (k *Kube) DeploymentGeneration(ctx context.Context, ns, name string) int64 {
+	dep, err := k.client.AppsV1().Deployments(ns).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return 0
+	}
+	return dep.Generation
+}
+
+// WaitForRollout waits for the rollout triggered by the apply to finish. When the manifest
+// did not change the generation stays put, and the already running pods keep serving.
+func (k *Kube) WaitForRollout(ctx context.Context, ns, name string, before int64, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	started := time.Now()
+	for time.Now().Before(deadline) {
+		dep, err := k.client.AppsV1().Deployments(ns).Get(ctx, name, metav1.GetOptions{})
+		if err == nil {
+			if dep.Generation == before {
+				if time.Since(started) > 15*time.Second {
+					return nil
+				}
+			} else if dep.Status.ObservedGeneration >= dep.Generation &&
+				dep.Status.UpdatedReplicas == *dep.Spec.Replicas &&
+				dep.Status.AvailableReplicas == *dep.Spec.Replicas {
+				return nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(3 * time.Second):
+		}
+	}
+	return fmt.Errorf("timed out waiting for rollout of %s/%s", ns, name)
+}
+
+// DeleteProject removes the Application and then the namespace, which cascades every
+// resource the project owns. Missing objects are fine.
+func (k *Kube) DeleteProject(ctx context.Context, projectID int64, projectName string) error {
+	ns := naming.Namespace(projectID)
+	err := k.dynamic.Resource(applicationGVR).Namespace(ns).Delete(ctx, naming.AppName(projectName), metav1.DeleteOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return err
+	}
+	err = k.client.CoreV1().Namespaces().Delete(ctx, ns, metav1.DeleteOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return err
+	}
+	return nil
 }
 
 // WaitForEndpoints blocks until the component's Service has a ready endpoint, which is

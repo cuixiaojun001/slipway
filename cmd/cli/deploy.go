@@ -53,7 +53,11 @@ func runDeploy(cmd *cobra.Command, args []string) error {
 	}
 	name := nameFlag
 	if name == "" {
-		name = sanitizeName(dir)
+		if wd, err := os.Getwd(); err == nil {
+			name = sanitizeName(wd)
+		} else {
+			name = sanitizeName(dir)
+		}
 	}
 	if err := naming.ValidateProjectName(name); err != nil {
 		return err
@@ -79,40 +83,39 @@ func runDeploy(cmd *cobra.Command, args []string) error {
 			return err
 		}
 		defer f.Close()
-		pr, pw := io.Pipe()
-		mw := multipart.NewWriter(pw)
-		go func() {
-			part, err := mw.CreateFormFile("source", "source.tar.gz")
-			if err == nil {
-				_, err = io.Copy(part, f)
-			}
-			if err == nil {
-				err = mw.Close()
-			}
-			pw.CloseWithError(err)
-		}()
-		resp, err := c.do(http.MethodPost, "/projects/"+name+"/deploy", mw.FormDataContentType(), pr)
-		if err != nil {
+		if d, err = uploadSource(c, name, f); err != nil {
 			return err
-		}
-		defer resp.Body.Close()
-		if err := json.NewDecoder(resp.Body).Decode(&d); err != nil {
-			return fmt.Errorf("decode response: %w", err)
 		}
 	}
 
 	fmt.Printf("deploying %s (deployment %d)\n", name, d.ID)
-	if err := streamLogs(c, d.LogsURL); err != nil {
-		return err
+	return followDeployment(c, p, d)
+}
+
+// uploadSource streams a tar.gz to the server as the multipart "source" field.
+func uploadSource(c *client, name string, r io.Reader) (deployment, error) {
+	var d deployment
+	pr, pw := io.Pipe()
+	mw := multipart.NewWriter(pw)
+	go func() {
+		part, err := mw.CreateFormFile("source", "source.tar.gz")
+		if err == nil {
+			_, err = io.Copy(part, r)
+		}
+		if err == nil {
+			err = mw.Close()
+		}
+		pw.CloseWithError(err)
+	}()
+	resp, err := c.do(http.MethodPost, "/projects/"+name+"/deploy", mw.FormDataContentType(), pr)
+	if err != nil {
+		return d, err
 	}
-	if err := c.json(http.MethodGet, fmt.Sprintf("/deployments/%d", d.ID), nil, &d); err != nil {
-		return err
+	defer resp.Body.Close()
+	if err := json.NewDecoder(resp.Body).Decode(&d); err != nil {
+		return d, fmt.Errorf("decode response: %w", err)
 	}
-	if d.Status != "running" {
-		return fmt.Errorf("deployment %d %s: %s", d.ID, d.Status, d.Error)
-	}
-	fmt.Printf("\nlive at http://%s\n", p.Host)
-	return nil
+	return d, nil
 }
 
 // packTarGZ writes the directory to a tar.gz, skipping dependency folders and large files.

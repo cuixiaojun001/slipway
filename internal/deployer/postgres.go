@@ -5,8 +5,10 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/url"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -105,6 +107,35 @@ func (p *PostgresProvisioner) record(ctx context.Context, project *store.Project
 		return nil, err
 	}
 	return svc, nil
+}
+
+// Deprovision drops the project's database and login; it is a no-op without a database.
+func (p *PostgresProvisioner) Deprovision(ctx context.Context, project *store.Project) error {
+	svc, err := p.store.GetService(ctx, project.ID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil
+		}
+		return err
+	}
+	admin, err := sql.Open("pgx", p.adminDSN())
+	if err != nil {
+		return err
+	}
+	defer admin.Close()
+	for _, stmt := range []string{
+		fmt.Sprintf(`DROP DATABASE %s WITH (FORCE)`, quoteIdent(svc.DBName)),
+		fmt.Sprintf(`DROP ROLE %s`, quoteIdent(svc.DBUser)),
+	} {
+		if _, err := admin.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("%s: %w", stmt, err)
+		}
+	}
+	return nil
+}
+
+func quoteIdent(name string) string {
+	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
 }
 
 func randomHex(n int) (string, error) {

@@ -77,10 +77,32 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /projects/{name}", s.auth(s.handleGetProject))
 	mux.HandleFunc("POST /projects/{name}/deploy", s.auth(s.handleDeploy))
 	mux.HandleFunc("POST /projects/{name}/db", s.auth(s.handleCreateDB))
+	mux.HandleFunc("POST /projects/{name}/rollback", s.auth(s.handleRollback))
+	mux.HandleFunc("DELETE /projects/{name}", s.auth(s.handleDeleteProject))
+	mux.HandleFunc("GET /projects/{name}/env", s.auth(s.handleListEnv))
+	mux.HandleFunc("PUT /projects/{name}/env/{key}", s.auth(s.handleSetEnv))
+	mux.HandleFunc("DELETE /projects/{name}/env/{key}", s.auth(s.handleDeleteEnv))
 	mux.HandleFunc("GET /projects/{name}/deployments", s.auth(s.handleListDeployments))
 	mux.HandleFunc("GET /deployments/{id}", s.auth(s.handleGetDeployment))
 	mux.HandleFunc("GET /deployments/{id}/logs", s.auth(s.handleLogs))
-	return mux
+	return withCORS(mux)
+}
+
+// withCORS lets the web UI, served from another origin during development, call the API.
+func withCORS(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if origin := r.Header.Get("Origin"); origin != "" {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Vary", "Origin")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+		}
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
@@ -96,13 +118,25 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 }
 
 type projectView struct {
-	ID     int64  `json:"id"`
-	Name   string `json:"name"`
-	Host   string `json:"host"`
-	Status string `json:"status"`
+	ID        int64  `json:"id"`
+	Name      string `json:"name"`
+	Host      string `json:"host"`
+	URL       string `json:"url"`
+	Status    string `json:"status"`
+	TLS       bool   `json:"tls"`
+	HasDB     bool   `json:"hasDatabase"`
+	CreatedAt string `json:"createdAt"`
 }
 
 func (s *Server) hostFor(p *store.Project) string { return p.Name + "." + s.cfg.BaseDomain }
+
+func (s *Server) urlFor(p *store.Project) string {
+	scheme := "http"
+	if d, err := s.store.GetDomain(context.Background(), p.ID); err == nil && d.TLS {
+		scheme = "https"
+	}
+	return scheme + "://" + s.hostFor(p)
+}
 
 func (s *Server) projectView(ctx context.Context, p *store.Project) (projectView, error) {
 	status := "empty"
@@ -113,7 +147,25 @@ func (s *Server) projectView(ctx context.Context, p *store.Project) (projectView
 	if len(ds) > 0 {
 		status = ds[0].Status
 	}
-	return projectView{ID: p.ID, Name: p.Name, Host: s.hostFor(p), Status: status}, nil
+	v := projectView{
+		ID:        p.ID,
+		Name:      p.Name,
+		Host:      s.hostFor(p),
+		Status:    status,
+		CreatedAt: p.CreatedAt.UTC().Format(time.RFC3339),
+	}
+	if d, err := s.store.GetDomain(ctx, p.ID); err == nil {
+		v.TLS = d.TLS
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return projectView{}, err
+	}
+	if _, err := s.store.GetService(ctx, p.ID); err == nil {
+		v.HasDB = true
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return projectView{}, err
+	}
+	v.URL = s.urlFor(p)
+	return v, nil
 }
 
 func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
@@ -266,7 +318,7 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	d, err := s.store.CreateDeployment(r.Context(), project.ID, source, gitURL, string(det.Framework))
+	d, err := s.store.CreateDeployment(r.Context(), project.ID, source, gitURL, string(det.Framework), det.Port)
 	if err != nil {
 		s.abortDeploy(w, dir, project.ID, http.StatusInternalServerError, "create deployment: %v", err)
 		return
