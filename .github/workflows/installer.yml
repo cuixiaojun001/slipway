@@ -22,6 +22,8 @@ jobs:
     timeout-minutes: 45
     env:
       IMAGE: localhost:5000/slipway/server:ci
+      KUBECONFIG: /etc/rancher/k3s/k3s.yaml
+      SLIPWAY_CONFIG: ${{ runner.temp }}/slipway-config.json
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -42,7 +44,6 @@ jobs:
 
       - name: Deploy the Next.js example through the CLI
         run: |
-          export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
           TOKEN="$(kubectl -n slipway get secret slipway-secrets -o jsonpath='{.data.SLIPWAY_TOKEN}' | base64 -d)"
           IP="$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')"
           export SLIPWAY_CONFIG="$RUNNER_TEMP/slipway-config.json"
@@ -57,8 +58,6 @@ jobs:
 
       - name: Exercise env, database, rollback and delete through the CLI
         run: |
-          export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
-          export SLIPWAY_CONFIG="$RUNNER_TEMP/slipway-config.json"
           IP="$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')"
           cd examples/next-app && /tmp/slipway deploy
           /tmp/slipway env set GREETING=hello next-app
@@ -74,7 +73,6 @@ jobs:
       - name: Collect diagnostics on failure
         if: failure()
         run: |
-          export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
           kubectl -n slipway get pods -o wide || true
           kubectl -n slipway get events --sort-by=.lastTimestamp | tail -n 40 || true
           for d in slipway-server slipway-buildkit slipway-postgres; do
