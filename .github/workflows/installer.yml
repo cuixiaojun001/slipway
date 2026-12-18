@@ -1,0 +1,64 @@
+name: installer
+
+# Runs install/install.sh on a fresh Ubuntu runner: k3s -> KubeVela -> the addon, then
+# deploys the Next.js example through the CLI and checks the app answers.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - install/**
+      - addon/**
+      - cmd/server/**
+      - internal/**
+      - Dockerfile
+      - go.mod
+      - go.sum
+      - .github/workflows/installer.yml
+
+jobs:
+  install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      IMAGE: localhost:5000/slipway/server:ci
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build the server image and the CLI
+        run: |
+          docker build -t "$IMAGE" .
+          docker save "$IMAGE" -o /tmp/slipway-server.tar
+          go build -o /tmp/slipway ./cmd/cli
+
+      - name: Run the installer
+        run: sudo -E bash install/install.sh --image "$IMAGE" --image-tar /tmp/slipway-server.tar --skip-cli
+
+      - name: Deploy the Next.js example through the CLI
+        run: |
+          export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+          TOKEN="$(sudo kubectl -n slipway get secret slipway-secrets -o jsonpath='{.data.SLIPWAY_TOKEN}' | base64 -d)"
+          IP="$(sudo kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')"
+          export SLIPWAY_CONFIG="$RUNNER_TEMP/slipway-config.json"
+          /tmp/slipway login "http://api.$IP.nip.io" --token "$TOKEN"
+          cd examples/next-app && /tmp/slipway deploy
+
+      - name: Check the app answers
+        run: |
+          IP="$(sudo kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')"
+          curl -fsS --retry 5 --retry-delay 3 "http://next-app.$IP.nip.io/" | tee /tmp/app.html
+          grep -q "deployed with Slipway" /tmp/app.html
+
+      - name: Collect diagnostics on failure
+        if: failure()
+        run: |
+          export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+          sudo -E kubectl -n slipway get pods -o wide || true
+          sudo -E kubectl -n slipway get events --sort-by=.lastTimestamp | tail -n 40 || true
+          for d in slipway-server slipway-buildkit slipway-postgres; do
+            sudo -E kubectl -n slipway logs "deployment/$d" --tail=50 || true
+          done
+          sudo journalctl -u k3s --no-pager -n 60 || true

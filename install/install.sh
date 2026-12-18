@@ -8,6 +8,8 @@
 #                     answers at api.<host>. Without it, hosts are derived from the node IP
 #                     through nip.io (http://<project>.<ip>.nip.io), which is fine for trying it out.
 #   --image <ref>     Server image. Default: ghcr.io/cuixiaojun001/slipway/server:dev
+#   --image-tar <f>   Import a `docker save` tarball of the server image into the cluster
+#                     instead of pulling --image from a registry (useful for CI and air-gapped hosts).
 #   --mirror <url>    Docker Hub mirror for image pulls (helpful in mainland China).
 #   --skip-k3s        Use the cluster in the current KUBECONFIG instead of installing k3s.
 #   --skip-cli        Do not install the slipway CLI on this machine.
@@ -18,6 +20,7 @@
 set -euo pipefail
 
 IMAGE="ghcr.io/cuixiaojun001/slipway/server:dev"
+IMAGE_TAR=""
 DOMAIN=""
 MIRROR=""
 SKIP_K3S=0
@@ -35,6 +38,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --domain) DOMAIN="${2:?--domain needs a value}"; shift 2 ;;
     --image) IMAGE="${2:?--image needs a value}"; shift 2 ;;
+    --image-tar) IMAGE_TAR="${2:?--image-tar needs a value}"; shift 2 ;;
     --mirror) MIRROR="${2:?--mirror needs a value}"; shift 2 ;;
     --skip-k3s) SKIP_K3S=1; shift ;;
     --skip-cli) SKIP_CLI=1; shift ;;
@@ -43,10 +47,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-if [ -t 0 ] && [ -f "$0" ]; then
-  # Run from a checkout: prefer the addon directory next to this script.
-  ADDON_DIR="$(cd "$(dirname "$0")/../addon" 2>/dev/null && pwd || true)"
-fi
+# Run from a checkout: prefer the addon directory next to this script.
+ADDON_DIR="$(cd "$(dirname "$0")/../addon" 2>/dev/null && pwd || true)"
 
 need_root() {
   if [ "$(id -u)" -ne 0 ]; then
@@ -106,6 +108,17 @@ fi
 
 log "waiting for the node to be ready"
 kubectl wait --for=condition=Ready nodes --all --timeout=300s
+
+if [ -n "$IMAGE_TAR" ]; then
+  # `docker save` keeps the image name, so --image must match the name inside the tarball.
+  log "importing $IMAGE_TAR"
+  need_root
+  if command -v k3s >/dev/null 2>&1; then
+    k3s ctr -n k8s.io images import "$IMAGE_TAR"
+  else
+    ctr -n k8s.io images import "$IMAGE_TAR"
+  fi
+fi
 
 # ---------------------------------------------------------------------------
 log "step 2/4: KubeVela"
