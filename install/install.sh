@@ -205,10 +205,10 @@ if [ -z "$ADDON_DIR" ] || [ ! -f "$ADDON_DIR/metadata.yaml" ]; then
 fi
 vela addon enable "$ADDON_DIR"
 kubectl -n slipway set image deployment/slipway-server server="$IMAGE"
-for d in slipway-buildkit slipway-postgres slipway-server; do
+for d in slipway-buildkit slipway-server; do
   kubectl -n slipway rollout status "deployment/$d" --timeout=600s
 done
-kubectl -n slipway wait --for=condition=Ready pod -l app=slipway-postgres --timeout=300s
+kubectl -n slipway rollout status statefulset/slipway-postgres --timeout=600s
 
 if [ "$SKIP_CLI" -eq 0 ] && ! command -v slipway >/dev/null 2>&1; then
   ARCH="$(uname -m)"; case "$ARCH" in x86_64) ARCH=amd64 ;; aarch64) ARCH=arm64 ;; esac
