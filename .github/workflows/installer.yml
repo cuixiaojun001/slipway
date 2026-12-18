@@ -46,7 +46,6 @@ jobs:
         run: |
           TOKEN="$(kubectl -n slipway get secret slipway-secrets -o jsonpath='{.data.SLIPWAY_TOKEN}' | base64 -d)"
           IP="$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')"
-          export SLIPWAY_CONFIG="$RUNNER_TEMP/slipway-config.json"
           /tmp/slipway login "http://api.$IP.nip.io" --token "$TOKEN"
           cd examples/next-app && /tmp/slipway deploy
 
