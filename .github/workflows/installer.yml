@@ -63,6 +63,8 @@ jobs:
           /tmp/slipway db create next-app
           /tmp/slipway rollback next-app
           cd ../fastapi-app && /tmp/slipway deploy
+          /tmp/slipway db create fastapi-app
+          /tmp/slipway deploy
           curl -fsS --retry 5 --retry-delay 3 "http://fastapi-app.$IP.nip.io/api/db" | tee /tmp/db.json
           grep -q "PostgreSQL" /tmp/db.json
           /tmp/slipway delete fastapi-app --yes
