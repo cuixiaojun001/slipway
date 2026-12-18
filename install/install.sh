@@ -11,6 +11,8 @@
 #   --image-tar <f>   Import a `docker save` tarball of the server image into the cluster
 #                     instead of pulling --image from a registry (useful for CI and air-gapped hosts).
 #   --mirror <url>    Docker Hub mirror for image pulls (helpful in mainland China).
+#   --email <addr>    Enable HTTPS for the API and every app: installs cert-manager and
+#                     requests Let's Encrypt certificates for --domain (or the nip.io hosts).
 #   --skip-k3s        Use the cluster in the current KUBECONFIG instead of installing k3s.
 #   --skip-cli        Do not install the slipway CLI on this machine.
 #
@@ -22,6 +24,8 @@ set -euo pipefail
 IMAGE="ghcr.io/cuixiaojun001/slipway/server:dev"
 IMAGE_TAR=""
 DOMAIN=""
+EMAIL=""
+TLS="false"
 MIRROR=""
 SKIP_K3S=0
 SKIP_CLI=0
@@ -37,6 +41,7 @@ die() { printf '\033[1;31merror: %s\033[0m\n' "$*" >&2; exit 1; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --domain) DOMAIN="${2:?--domain needs a value}"; shift 2 ;;
+    --email) EMAIL="${2:?--email needs a value}"; TLS="true"; shift 2 ;;
     --image) IMAGE="${2:?--image needs a value}"; shift 2 ;;
     --image-tar) IMAGE_TAR="${2:?--image-tar needs a value}"; shift 2 ;;
     --mirror) MIRROR="${2:?--mirror needs a value}"; shift 2 ;;
@@ -158,7 +163,7 @@ fi
 kubectl -n slipway create configmap slipway-config \
   --from-literal=SLIPWAY_BASE_DOMAIN="$BASE_DOMAIN" \
   --from-literal=SLIPWAY_INGRESS_CLASS=traefik \
-  --from-literal=SLIPWAY_TLS=false \
+  --from-literal=SLIPWAY_TLS="$TLS" \
   --from-literal=SLIPWAY_REGISTRY="$REGISTRY_REF" \
   --from-literal=SLIPWAY_BUILDKIT_ADDR=tcp://slipway-buildkit.slipway.svc:1234 \
   --from-literal=SLIPWAY_POSTGRES_HOST=slipway-postgres.slipway.svc \
@@ -175,12 +180,39 @@ if [ -n "$MIRROR" ]; then
     --dry-run=client -o yaml | kubectl apply -f -
 fi
 
-cat <<-EOF | kubectl apply -f -
+if [ "$TLS" = "true" ]; then
+  log "enabling HTTPS with cert-manager ($EMAIL)"
+  vela addon enable cert-manager
+  kubectl -n cert-manager wait --for=condition=Available deployment/cert-manager --timeout=600s
+  cat <<TLS_EOF | kubectl apply -f -
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt-prod
+spec:
+  acme:
+    server: https://acme-v02.api.letsencrypt.org/directory
+    email: $EMAIL
+    privateKeySecretRef:
+      name: letsencrypt-prod-account-key
+    solvers:
+      - http01:
+          ingress:
+            ingressClassName: traefik
+TLS_EOF
+fi
+
+API_TLS=""
+if [ "$TLS" = "true" ]; then
+  API_TLS=$(printf '  annotations:\n    cert-manager.io/cluster-issuer: letsencrypt-prod\n  tls:\n    - hosts: [api.%s]\n      secretName: slipway-api-tls' "$BASE_DOMAIN")
+fi
+cat <<INGRESS_EOF | kubectl apply -f -
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: slipway-api
   namespace: slipway
+$API_TLS
 spec:
   ingressClassName: traefik
   rules:
@@ -194,7 +226,7 @@ spec:
                 name: slipway-server
                 port:
                   number: 8080
-EOF
+INGRESS_EOF
 
 # ---------------------------------------------------------------------------
 log "step 4/4: Slipway addon"
@@ -221,16 +253,20 @@ if [ "$SKIP_CLI" -eq 0 ] && ! command -v slipway >/dev/null 2>&1; then
 fi
 
 # ---------------------------------------------------------------------------
+SCHEME="http"
+if [ "$TLS" = "true" ]; then
+  SCHEME="https"
+fi
 log "Slipway is up"
 cat <<EOF
 
-  API address : http://api.$BASE_DOMAIN
+  API address : $SCHEME://api.$BASE_DOMAIN
   Token       : $TOKEN
-  Apps        : http://<project>.$BASE_DOMAIN
+  Apps        : $SCHEME://<project>.$BASE_DOMAIN
 
 On your laptop:
 
-  slipway login http://api.$BASE_DOMAIN --token $TOKEN
+  slipway login $SCHEME://api.$BASE_DOMAIN --token $TOKEN
   cd my-app && slipway deploy
 
 EOF

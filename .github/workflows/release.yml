@@ -1,0 +1,39 @@
+name: release
+
+# Publishes the server image to ghcr.io so the installer's default image works.
+# Tags: :dev (latest main) and :sha-<commit>.
+on:
+  push:
+    branches: [main]
+    paths:
+      - cmd/server/**
+      - internal/**
+      - web/**
+      - Dockerfile
+      - go.mod
+      - go.sum
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  server-image:
+    runs-on: ubuntu-latest
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}/server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push
+        run: |
+          SHORT="${GITHUB_SHA::7}"
+          docker build -t "$IMAGE:dev" -t "$IMAGE:sha-$SHORT" .
+          docker push "$IMAGE:dev"
+          docker push "$IMAGE:sha-$SHORT"
+          echo "pushed $IMAGE:dev and :sha-$SHORT"
