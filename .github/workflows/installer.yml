@@ -23,7 +23,7 @@ jobs:
     env:
       IMAGE: localhost:5000/slipway/server:ci
       KUBECONFIG: /etc/rancher/k3s/k3s.yaml
-      SLIPWAY_CONFIG: ${{ runner.temp }}/slipway-config.json
+      SLIPWAY_CONFIG: /tmp/slipway-config.json
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
