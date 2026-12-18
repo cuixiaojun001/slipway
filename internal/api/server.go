@@ -18,6 +18,7 @@ import (
 	"github.com/cuixiaojun001/slipway/internal/intake"
 	"github.com/cuixiaojun001/slipway/internal/naming"
 	"github.com/cuixiaojun001/slipway/internal/store"
+	"github.com/cuixiaojun001/slipway/internal/ui"
 )
 
 const maxUploadSize = 200 << 20
@@ -85,6 +86,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /projects/{name}/deployments", s.auth(s.handleListDeployments))
 	mux.HandleFunc("GET /deployments/{id}", s.auth(s.handleGetDeployment))
 	mux.HandleFunc("GET /deployments/{id}/logs", s.auth(s.handleLogs))
+	mux.Handle("GET /", ui.Handler())
 	return withCORS(mux)
 }
 
