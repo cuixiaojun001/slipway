@@ -1,0 +1,67 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: slipway-buildkit
+  namespace: slipway
+spec:
+  replicas: 1
+  # Both replicas would share the cache volume and its lock, so never overlap them.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: slipway-buildkit
+  template:
+    metadata:
+      labels:
+        app: slipway-buildkit
+    spec:
+      containers:
+        - name: buildkitd
+          image: moby/buildkit:v0.16.0
+          args:
+            - --addr
+            - unix:///run/buildkit/buildkitd.sock
+            - --addr
+            - tcp://0.0.0.0:1234
+          ports:
+            - containerPort: 1234
+          # The oci worker needs privileged access to mount layers.
+          securityContext:
+            privileged: true
+          readinessProbe:
+            exec:
+              command: ["buildctl", "debug", "workers"]
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          volumeMounts:
+            - name: config
+              mountPath: /etc/buildkit
+            - name: cache
+              mountPath: /var/lib/buildkit
+        # The registry shares the pod so builds push to localhost:5000, which BuildKit
+        # treats as plain HTTP without registry configuration; the node's containerd
+        # pulls the same images through 127.0.0.1:5000 via hostPort.
+        - name: registry
+          image: registry:2
+          ports:
+            - containerPort: 5000
+              hostPort: 5000
+          readinessProbe:
+            httpGet:
+              path: /v2/
+              port: 5000
+          volumeMounts:
+            - name: registry
+              mountPath: /var/lib/registry
+      volumes:
+        - name: config
+          configMap:
+            name: slipway-buildkit-config
+            optional: true
+        - name: cache
+          persistentVolumeClaim:
+            claimName: slipway-buildkit
+        - name: registry
+          persistentVolumeClaim:
+            claimName: slipway-registry

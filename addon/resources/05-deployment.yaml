@@ -1,0 +1,42 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: slipway-server
+  namespace: slipway
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: slipway-server
+  template:
+    metadata:
+      labels:
+        app: slipway-server
+    spec:
+      serviceAccountName: slipway-server
+      containers:
+        - name: server
+          image: ghcr.io/cuixiaojun001/slipway/server:dev
+          ports:
+            - containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: slipway-config
+            - secretRef:
+                name: slipway-secrets
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 10
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: slipway-data

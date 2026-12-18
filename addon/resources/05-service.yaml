@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: slipway-server
+  namespace: slipway
+spec:
+  selector:
+    app: slipway-server
+  ports:
+    - port: 8080
+      targetPort: 8080

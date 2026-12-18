@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: slipway-postgres
+  namespace: slipway
+spec:
+  selector:
+    app: slipway-postgres
+  ports:
+    - port: 5432
+      targetPort: 5432

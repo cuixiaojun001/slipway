@@ -1,0 +1,336 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"embed"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+//go:embed schema.sql
+var schemaFS embed.FS
+
+var ErrNotFound = errors.New("store: not found")
+
+const (
+	StatusBuilding  = "building"
+	StatusDeploying = "deploying"
+	StatusRunning   = "running"
+	StatusFailed    = "failed"
+
+	SourceTarball = "tarball"
+	SourceGit     = "git"
+
+	KindPostgres = "postgres"
+
+	BindingLiteral = "literal"
+	BindingService = "service"
+)
+
+type Store struct {
+	db *sql.DB
+}
+
+func Open(ctx context.Context, path string) (*Store, error) {
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)")
+	if err != nil {
+		return nil, err
+	}
+	// SQLite allows one writer at a time; a single connection keeps that rule implicit.
+	db.SetMaxOpenConns(1)
+	if err := migrate(ctx, db); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return &Store{db: db}, nil
+}
+
+func (s *Store) Close() error { return s.db.Close() }
+
+func migrate(ctx context.Context, db *sql.DB) error {
+	raw, err := schemaFS.ReadFile("schema.sql")
+	if err != nil {
+		return err
+	}
+	for _, stmt := range strings.Split(string(raw), ";\n") {
+		if strings.TrimSpace(stmt) == "" {
+			continue
+		}
+		if _, err := db.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("migrate: %w", err)
+		}
+	}
+	return nil
+}
+
+type scanner interface{ Scan(dest ...any) error }
+
+func mapErr(err error) error {
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	return err
+}
+
+func formatTime(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+
+func parseTime(s string) time.Time {
+	t, _ := time.Parse(time.RFC3339, s)
+	return t
+}
+
+type Project struct {
+	ID        int64
+	Name      string
+	CreatedAt time.Time
+}
+
+const projectCols = `id, name, created_at`
+
+func scanProject(row scanner) (*Project, error) {
+	var p Project
+	var created string
+	if err := row.Scan(&p.ID, &p.Name, &created); err != nil {
+		return nil, mapErr(err)
+	}
+	p.CreatedAt = parseTime(created)
+	return &p, nil
+}
+
+func (s *Store) CreateProject(ctx context.Context, name string) (*Project, error) {
+	p := &Project{Name: name, CreatedAt: time.Now()}
+	res, err := s.db.ExecContext(ctx,
+		`INSERT INTO projects (name, created_at) VALUES (?, ?)`, name, formatTime(p.CreatedAt))
+	if err != nil {
+		return nil, err
+	}
+	if p.ID, err = res.LastInsertId(); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+func (s *Store) GetProject(ctx context.Context, name string) (*Project, error) {
+	return scanProject(s.db.QueryRowContext(ctx,
+		`SELECT `+projectCols+` FROM projects WHERE name = ?`, name))
+}
+
+func (s *Store) ListProjects(ctx context.Context) ([]Project, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+projectCols+` FROM projects ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Project
+	for rows.Next() {
+		p, err := scanProject(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *p)
+	}
+	return out, rows.Err()
+}
+
+type Deployment struct {
+	ID           int64
+	ProjectID    int64
+	Status       string
+	Source       string
+	GitURL       string
+	Image        string
+	Framework    string
+	ErrorSummary string
+	CreatedAt    time.Time
+	FinishedAt   time.Time
+}
+
+const deploymentCols = `id, project_id, status, source, git_url, image, framework, error_summary, created_at, finished_at`
+
+func scanDeployment(row scanner) (*Deployment, error) {
+	var d Deployment
+	var created, finished string
+	err := row.Scan(&d.ID, &d.ProjectID, &d.Status, &d.Source, &d.GitURL, &d.Image,
+		&d.Framework, &d.ErrorSummary, &created, &finished)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	d.CreatedAt, d.FinishedAt = parseTime(created), parseTime(finished)
+	return &d, nil
+}
+
+func (s *Store) CreateDeployment(ctx context.Context, projectID int64, source, gitURL, framework string) (*Deployment, error) {
+	d := &Deployment{
+		ProjectID: projectID,
+		Status:    StatusBuilding,
+		Source:    source,
+		GitURL:    gitURL,
+		Framework: framework,
+		CreatedAt: time.Now(),
+	}
+	res, err := s.db.ExecContext(ctx,
+		`INSERT INTO deployments (project_id, status, source, git_url, framework, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?)`,
+		projectID, d.Status, source, gitURL, framework, formatTime(d.CreatedAt))
+	if err != nil {
+		return nil, err
+	}
+	if d.ID, err = res.LastInsertId(); err != nil {
+		return nil, err
+	}
+	return d, nil
+}
+
+func (s *Store) GetDeployment(ctx context.Context, id int64) (*Deployment, error) {
+	return scanDeployment(s.db.QueryRowContext(ctx,
+		`SELECT `+deploymentCols+` FROM deployments WHERE id = ?`, id))
+}
+
+func (s *Store) ListDeployments(ctx context.Context, projectID int64) ([]Deployment, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT `+deploymentCols+` FROM deployments WHERE project_id = ? ORDER BY id DESC`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Deployment
+	for rows.Next() {
+		d, err := scanDeployment(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *d)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) SetDeploymentImage(ctx context.Context, id int64, image string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE deployments SET image = ? WHERE id = ?`, image, id)
+	return err
+}
+
+// SetDeploymentStatus records a status change; running and failed are terminal and get a finished_at.
+func (s *Store) SetDeploymentStatus(ctx context.Context, id int64, status, errSummary string) error {
+	finished := ""
+	if status == StatusRunning || status == StatusFailed {
+		finished = formatTime(time.Now())
+	}
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE deployments SET status = ?, error_summary = ?, finished_at = ? WHERE id = ?`,
+		status, errSummary, finished, id)
+	return err
+}
+
+type Domain struct {
+	ID        int64
+	ProjectID int64
+	Host      string
+	TLS       bool
+}
+
+func (s *Store) UpsertDomain(ctx context.Context, projectID int64, host string, tls bool) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO domains (project_id, host, tls) VALUES (?, ?, ?)
+		 ON CONFLICT(project_id) DO UPDATE SET host = excluded.host, tls = excluded.tls`,
+		projectID, host, tls)
+	return err
+}
+
+func (s *Store) GetDomain(ctx context.Context, projectID int64) (*Domain, error) {
+	var d Domain
+	var tls int
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id, project_id, host, tls FROM domains WHERE project_id = ?`, projectID,
+	).Scan(&d.ID, &d.ProjectID, &d.Host, &tls)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	d.TLS = tls != 0
+	return &d, nil
+}
+
+type Service struct {
+	ID        int64
+	ProjectID int64
+	Kind      string
+	DBName    string
+	DBUser    string
+	SecretRef string
+	CreatedAt time.Time
+}
+
+func (s *Store) CreateService(ctx context.Context, projectID int64, kind, dbName, dbUser, secretRef string) (*Service, error) {
+	svc := &Service{
+		ProjectID: projectID,
+		Kind:      kind,
+		DBName:    dbName,
+		DBUser:    dbUser,
+		SecretRef: secretRef,
+		CreatedAt: time.Now(),
+	}
+	res, err := s.db.ExecContext(ctx,
+		`INSERT INTO services (project_id, kind, db_name, db_user, secret_ref, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?)`,
+		projectID, kind, dbName, dbUser, secretRef, formatTime(svc.CreatedAt))
+	if err != nil {
+		return nil, err
+	}
+	if svc.ID, err = res.LastInsertId(); err != nil {
+		return nil, err
+	}
+	return svc, nil
+}
+
+// GetService returns the project's database; v1 allows one per project.
+func (s *Store) GetService(ctx context.Context, projectID int64) (*Service, error) {
+	var svc Service
+	var created string
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id, project_id, kind, db_name, db_user, secret_ref, created_at FROM services WHERE project_id = ?`,
+		projectID,
+	).Scan(&svc.ID, &svc.ProjectID, &svc.Kind, &svc.DBName, &svc.DBUser, &svc.SecretRef, &created)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	svc.CreatedAt = parseTime(created)
+	return &svc, nil
+}
+
+type EnvBinding struct {
+	ProjectID int64
+	Key       string
+	Source    string
+	Value     string
+}
+
+// SetEnvBinding upserts; value is a literal or a Secret reference depending on source.
+func (s *Store) SetEnvBinding(ctx context.Context, projectID int64, key, source, value string) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO env_bindings (project_id, key, source, value) VALUES (?, ?, ?, ?)
+		 ON CONFLICT(project_id, key) DO UPDATE SET source = excluded.source, value = excluded.value`,
+		projectID, key, source, value)
+	return err
+}
+
+func (s *Store) ListEnvBindings(ctx context.Context, projectID int64) ([]EnvBinding, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT project_id, key, source, value FROM env_bindings WHERE project_id = ? ORDER BY key`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []EnvBinding
+	for rows.Next() {
+		var b EnvBinding
+		if err := rows.Scan(&b.ProjectID, &b.Key, &b.Source, &b.Value); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}

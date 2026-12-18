@@ -1,0 +1,10 @@
+name: slipway
+version: 0.1.0
+description: "Launch AI-coded apps in minutes: build, deploy and share them from the CLI."
+tags:
+  - paas
+  - deployment
+  - ai
+deployTo:
+  disableControlPlane: false
+  runtimeCluster: false

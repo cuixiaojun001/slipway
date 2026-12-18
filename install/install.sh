@@ -1,0 +1,223 @@
+#!/usr/bin/env bash
+# Slipway installer: k3s -> KubeVela -> Slipway addon, on a fresh Ubuntu 22.04 / 24.04 server.
+#
+#   curl -fsSL https://raw.githubusercontent.com/cuixiaojun001/slipway/main/install/install.sh | sudo bash -s -- --domain slipway.example.com
+#
+# Options
+#   --domain <host>   Base host for apps and the API. Apps get <project>.<host>, the API
+#                     answers at api.<host>. Without it, hosts are derived from the node IP
+#                     through nip.io (http://<project>.<ip>.nip.io), which is fine for trying it out.
+#   --image <ref>     Server image. Default: ghcr.io/cuixiaojun001/slipway/server:dev
+#   --mirror <url>    Docker Hub mirror for image pulls (helpful in mainland China).
+#   --skip-k3s        Use the cluster in the current KUBECONFIG instead of installing k3s.
+#   --skip-cli        Do not install the slipway CLI on this machine.
+#
+# Environment
+#   GITHUB_PROXY      Optional prefix for GitHub download URLs, e.g. https://ghproxy.com/
+#   KUBEVELA_VERSION  KubeVela CLI version to install (default: latest).
+set -euo pipefail
+
+IMAGE="ghcr.io/cuixiaojun001/slipway/server:dev"
+DOMAIN=""
+MIRROR=""
+SKIP_K3S=0
+SKIP_CLI=0
+GITHUB_PROXY="${GITHUB_PROXY:-}"
+
+REGISTRY_REF="localhost:5000"
+ADDON_DIR=""
+
+log() { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
+warn() { printf '\033[1;33mwarning: %s\033[0m\n' "$*" >&2; }
+die() { printf '\033[1;31merror: %s\033[0m\n' "$*" >&2; exit 1; }
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --domain) DOMAIN="${2:?--domain needs a value}"; shift 2 ;;
+    --image) IMAGE="${2:?--image needs a value}"; shift 2 ;;
+    --mirror) MIRROR="${2:?--mirror needs a value}"; shift 2 ;;
+    --skip-k3s) SKIP_K3S=1; shift ;;
+    --skip-cli) SKIP_CLI=1; shift ;;
+    -h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) die "unknown option: $1" ;;
+  esac
+done
+
+if [ -t 0 ] && [ -f "$0" ]; then
+  # Run from a checkout: prefer the addon directory next to this script.
+  ADDON_DIR="$(cd "$(dirname "$0")/../addon" 2>/dev/null && pwd || true)"
+fi
+
+need_root() {
+  if [ "$(id -u)" -ne 0 ]; then
+    die "this step needs root; rerun with sudo"
+  fi
+}
+
+ensure_tool() {
+  if ! command -v "$1" >/dev/null 2>&1; then
+    need_root
+    log "installing $1"
+    apt-get update -qq && apt-get install -y -qq "$1"
+  fi
+}
+
+ensure_tool curl
+ensure_tool openssl
+
+if [ -f /etc/os-release ]; then
+  . /etc/os-release
+  case "${ID:-}:${VERSION_ID:-}" in
+    ubuntu:22.04|ubuntu:24.04) ;;
+    *) warn "tested on Ubuntu 22.04 / 24.04; this machine reports ${PRETTY_NAME:-unknown}" ;;
+  esac
+fi
+
+K3S_KUBECONFIG="/etc/rancher/k3s/k3s.yaml"
+
+# ---------------------------------------------------------------------------
+log "step 1/4: Kubernetes"
+if [ "$SKIP_K3S" -eq 1 ]; then
+  command -v kubectl >/dev/null || die "--skip-k3s needs kubectl in PATH"
+  kubectl get nodes >/dev/null || die "kubectl cannot reach a cluster"
+else
+  need_root
+  if [ ! -f "$K3S_KUBECONFIG" ]; then
+    install -d /etc/rancher/k3s
+    {
+      echo "mirrors:"
+      echo "  \"$REGISTRY_REF\":"
+      echo "    endpoint:"
+      echo "      - \"http://127.0.0.1:5000\""
+      if [ -n "$MIRROR" ]; then
+        echo "  \"docker.io\":"
+        echo "    endpoint:"
+        echo "      - \"$MIRROR\""
+      fi
+    } > /etc/rancher/k3s/registries.yaml
+    log "installing k3s"
+    curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="server --write-kubeconfig-mode 644" sh -
+  elif ! grep -q "$REGISTRY_REF" /etc/rancher/k3s/registries.yaml 2>/dev/null; then
+    warn "k3s is already installed; add a mirror for $REGISTRY_REF to /etc/rancher/k3s/registries.yaml and restart k3s, or builds will not be pullable"
+  fi
+  export KUBECONFIG="$K3S_KUBECONFIG"
+  command -v kubectl >/dev/null || ln -s /usr/local/bin/k3s /usr/local/bin/kubectl
+fi
+
+log "waiting for the node to be ready"
+kubectl wait --for=condition=Ready nodes --all --timeout=300s
+
+# ---------------------------------------------------------------------------
+log "step 2/4: KubeVela"
+if ! command -v vela >/dev/null 2>&1; then
+  need_root
+  curl -fsSL https://kubevela.io/script/install.sh | bash -s ${KUBEVELA_VERSION:-}
+fi
+if ! kubectl get namespace vela-system >/dev/null 2>&1; then
+  log "installing KubeVela core"
+  vela install
+fi
+kubectl -n vela-system wait --for=condition=Available deployment/kubevela-vela-core --timeout=600s
+
+# ---------------------------------------------------------------------------
+log "step 3/4: Slipway configuration"
+if [ -z "$DOMAIN" ]; then
+  NODE_IP="$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')"
+  [ -n "$NODE_IP" ] || die "could not determine the node IP; pass --domain"
+  BASE_DOMAIN="$NODE_IP.nip.io"
+else
+  BASE_DOMAIN="$DOMAIN"
+fi
+
+kubectl create namespace slipway --dry-run=client -o yaml | kubectl apply -f -
+
+# Keep existing secrets on re-runs so the token and the database password stay stable.
+if kubectl -n slipway get secret slipway-secrets >/dev/null 2>&1; then
+  TOKEN="$(kubectl -n slipway get secret slipway-secrets -o jsonpath='{.data.SLIPWAY_TOKEN}' | base64 -d)"
+else
+  TOKEN="$(openssl rand -hex 24)"
+  kubectl -n slipway create secret generic slipway-secrets \
+    --from-literal=SLIPWAY_TOKEN="$TOKEN" \
+    --from-literal=SLIPWAY_POSTGRES_PASSWORD="$(openssl rand -hex 24)" \
+    --dry-run=client -o yaml | kubectl apply -f -
+fi
+
+kubectl -n slipway create configmap slipway-config \
+  --from-literal=SLIPWAY_BASE_DOMAIN="$BASE_DOMAIN" \
+  --from-literal=SLIPWAY_INGRESS_CLASS=traefik \
+  --from-literal=SLIPWAY_TLS=false \
+  --from-literal=SLIPWAY_REGISTRY="$REGISTRY_REF" \
+  --from-literal=SLIPWAY_BUILDKIT_ADDR=tcp://slipway-buildkit.slipway.svc:1234 \
+  --from-literal=SLIPWAY_POSTGRES_HOST=slipway-postgres.slipway.svc \
+  --from-literal=SLIPWAY_POSTGRES_PORT=5432 \
+  --from-literal=SLIPWAY_POSTGRES_USER=postgres \
+  --from-literal=SLIPWAY_POSTGRES_ADMIN_DB=postgres \
+  --dry-run=client -o yaml | kubectl apply -f -
+
+# BuildKit only needs configuration when Docker Hub is mirrored; the in-cluster registry
+# runs next to buildkitd and is reached as localhost:5000, which BuildKit treats as plain HTTP.
+if [ -n "$MIRROR" ]; then
+  kubectl -n slipway create configmap slipway-buildkit-config \
+    --from-file=buildkitd.toml=<(printf '[registry."docker.io"]\n  mirrors = ["%s"]\n' "$MIRROR") \
+    --dry-run=client -o yaml | kubectl apply -f -
+fi
+
+cat <<-EOF | kubectl apply -f -
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: slipway-api
+  namespace: slipway
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: api.$BASE_DOMAIN
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: slipway-server
+                port:
+                  number: 8080
+EOF
+
+# ---------------------------------------------------------------------------
+log "step 4/4: Slipway addon"
+if [ -z "$ADDON_DIR" ] || [ ! -f "$ADDON_DIR/metadata.yaml" ]; then
+  TMP="$(mktemp -d)"
+  curl -fsSL "${GITHUB_PROXY}https://github.com/cuixiaojun001/slipway/archive/refs/heads/main.tar.gz" | tar -xz -C "$TMP"
+  ADDON_DIR="$TMP/slipway-main/addon"
+fi
+vela addon enable "$ADDON_DIR"
+kubectl -n slipway set image deployment/slipway-server server="$IMAGE"
+for d in slipway-buildkit slipway-postgres slipway-server; do
+  kubectl -n slipway rollout status "deployment/$d" --timeout=600s
+done
+kubectl -n slipway wait --for=condition=Ready pod -l app=slipway-postgres --timeout=300s
+
+if [ "$SKIP_CLI" -eq 0 ] && ! command -v slipway >/dev/null 2>&1; then
+  ARCH="$(uname -m)"; case "$ARCH" in x86_64) ARCH=amd64 ;; aarch64) ARCH=arm64 ;; esac
+  if curl -fsSL "${GITHUB_PROXY}https://github.com/cuixiaojun001/slipway/releases/latest/download/slipway_linux_$ARCH" -o /tmp/slipway; then
+    need_root
+    install -m 0755 /tmp/slipway /usr/local/bin/slipway
+  else
+    warn "no CLI release downloaded; build it from source with: go build -o slipway ./cmd/cli"
+  fi
+fi
+
+# ---------------------------------------------------------------------------
+log "Slipway is up"
+cat <<EOF
+
+  API address : http://api.$BASE_DOMAIN
+  Token       : $TOKEN
+  Apps        : http://<project>.$BASE_DOMAIN
+
+On your laptop:
+
+  slipway login http://api.$BASE_DOMAIN --token $TOKEN
+  cd my-app && slipway deploy
+
+EOF

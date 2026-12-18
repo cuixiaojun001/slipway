@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# Local development environment on k3d: cluster, KubeVela, the Slipway addon and a
+# locally built server image. Safe to re-run; the cluster is only created once.
+#
+# Requires: docker, k3d, kubectl, vela, go.
+#
+#   hack/dev/up.sh
+#   ./bin/slipway login http://api.127.0.0.1.nip.io --token devtoken
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+
+CLUSTER="${CLUSTER:-slipway}"
+TOKEN="${SLIPWAY_TOKEN:-devtoken}"
+PG_PASSWORD="${SLIPWAY_POSTGRES_PASSWORD:-devpgpass}"
+IMAGE="localhost:5000/slipway/server:dev"
+
+if ! k3d cluster list "$CLUSTER" | grep -q "^$CLUSTER"; then
+  echo "==> creating k3d cluster $CLUSTER"
+  # Port 80 serves *.127.0.0.1.nip.io through Traefik; 8080 is the same ingress on an alternate port.
+  k3d cluster create "$CLUSTER" --registry-config hack/dev/registries.yaml \
+    -p "80:80@loadbalancer" -p "8080:80@loadbalancer"
+fi
+
+if ! kubectl get namespace vela-system >/dev/null 2>&1; then
+  echo "==> installing KubeVela"
+  vela install
+fi
+kubectl -n vela-system wait --for=condition=Available deployment/kubevela-vela-core --timeout=600s
+
+echo "==> configuring slipway"
+kubectl create namespace slipway --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n slipway create secret generic slipway-secrets \
+  --from-literal=SLIPWAY_TOKEN="$TOKEN" \
+  --from-literal=SLIPWAY_POSTGRES_PASSWORD="$PG_PASSWORD" \
+  --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n slipway create configmap slipway-config \
+  --from-literal=SLIPWAY_BASE_DOMAIN=127.0.0.1.nip.io \
+  --from-literal=SLIPWAY_INGRESS_CLASS=traefik \
+  --from-literal=SLIPWAY_TLS=false \
+  --from-literal=SLIPWAY_REGISTRY=localhost:5000 \
+  --from-literal=SLIPWAY_BUILDKIT_ADDR=tcp://slipway-buildkit.slipway.svc:1234 \
+  --from-literal=SLIPWAY_POSTGRES_HOST=slipway-postgres.slipway.svc \
+  --from-literal=SLIPWAY_POSTGRES_PORT=5432 \
+  --from-literal=SLIPWAY_POSTGRES_USER=postgres \
+  --from-literal=SLIPWAY_POSTGRES_ADMIN_DB=postgres \
+  --dry-run=client -o yaml | kubectl apply -f -
+cat <<'EOF' | kubectl apply -f -
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: slipway-api
+  namespace: slipway
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: api.127.0.0.1.nip.io
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: slipway-server
+                port:
+                  number: 8080
+EOF
+
+echo "==> enabling the slipway addon"
+vela addon enable ./addon
+
+# BuildKit pulls base images from Docker Hub; a mirror helps where that is slow or blocked.
+if [ -n "${DOCKER_MIRROR:-}" ]; then
+  kubectl -n slipway create configmap slipway-buildkit-config \
+    --from-file=buildkitd.toml=<(printf '[registry."docker.io"]\n  mirrors = ["%s"]\n' "$DOCKER_MIRROR") \
+    --dry-run=client -o yaml | kubectl apply -f -
+  kubectl -n slipway rollout restart deployment/slipway-buildkit
+fi
+
+echo "==> building the server image"
+go build -o bin/server ./cmd/server
+go build -o bin/slipway ./cmd/cli
+docker build -q -t "$IMAGE" .
+k3d image import "$IMAGE" -c "$CLUSTER"
+kubectl -n slipway set image deployment/slipway-server server="$IMAGE"
+
+for d in slipway-buildkit slipway-server; do
+  kubectl -n slipway rollout status "deployment/$d" --timeout=600s
+done
+kubectl -n slipway wait --for=condition=Ready pod/slipway-postgres-0 --timeout=300s
+
+echo
+echo "Slipway is running on k3d."
+echo "  API   : http://api.127.0.0.1.nip.io"
+echo "  Token : $TOKEN"
+echo "  Apps  : http://<project>.127.0.0.1.nip.io"
+echo
+echo "Next: ./bin/slipway login http://api.127.0.0.1.nip.io --token $TOKEN"

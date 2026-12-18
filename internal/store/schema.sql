@@ -1,0 +1,45 @@
+CREATE TABLE IF NOT EXISTS projects (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT NOT NULL UNIQUE,
+    created_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS deployments (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id    INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    status        TEXT NOT NULL CHECK (status IN ('building', 'deploying', 'running', 'failed')),
+    source        TEXT NOT NULL CHECK (source IN ('tarball', 'git')),
+    git_url       TEXT NOT NULL DEFAULT '',
+    image         TEXT NOT NULL DEFAULT '',
+    framework     TEXT NOT NULL DEFAULT '',
+    error_summary TEXT NOT NULL DEFAULT '',
+    created_at    TEXT NOT NULL,
+    finished_at   TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_deployments_project ON deployments(project_id);
+
+CREATE TABLE IF NOT EXISTS domains (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id  INTEGER NOT NULL UNIQUE REFERENCES projects(id) ON DELETE CASCADE,
+    host        TEXT NOT NULL,
+    tls         INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS services (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id  INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    kind        TEXT NOT NULL CHECK (kind IN ('postgres')),
+    db_name     TEXT NOT NULL,
+    db_user     TEXT NOT NULL,
+    secret_ref  TEXT NOT NULL,
+    created_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS env_bindings (
+    project_id  INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    key         TEXT NOT NULL,
+    source      TEXT NOT NULL CHECK (source IN ('literal', 'service')),
+    value       TEXT NOT NULL,
+    PRIMARY KEY (project_id, key)
+);

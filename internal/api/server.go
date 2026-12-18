@@ -1,0 +1,495 @@
+package api
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/cuixiaojun001/slipway/internal/detect"
+	"github.com/cuixiaojun001/slipway/internal/intake"
+	"github.com/cuixiaojun001/slipway/internal/naming"
+	"github.com/cuixiaojun001/slipway/internal/store"
+)
+
+const maxUploadSize = 200 << 20
+
+type Config struct {
+	Token      string
+	BaseDomain string
+}
+
+// DeployRequest is one build-and-rollout run for a deployment.
+type DeployRequest struct {
+	Project       *store.Project
+	DeploymentID  int64
+	Dir           string
+	Detect        detect.Result
+	Logs          *LogBuffer
+	MarkDeploying func()
+}
+
+type Deployer interface {
+	Deploy(ctx context.Context, req DeployRequest) (image string, err error)
+}
+
+type DBProvisioner interface {
+	Provision(ctx context.Context, project *store.Project) (*store.Service, error)
+}
+
+type Server struct {
+	store    *store.Store
+	cfg      Config
+	deployer Deployer
+	db       DBProvisioner
+
+	mu       sync.Mutex
+	logs     map[int64]*LogBuffer
+	inflight map[int64]bool
+}
+
+func New(st *store.Store, cfg Config, d Deployer, db DBProvisioner) *Server {
+	return &Server{
+		store:    st,
+		cfg:      cfg,
+		deployer: d,
+		db:       db,
+		logs:     map[int64]*LogBuffer{},
+		inflight: map[int64]bool{},
+	}
+}
+
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	mux.HandleFunc("GET /projects", s.auth(s.handleListProjects))
+	mux.HandleFunc("POST /projects", s.auth(s.handleCreateProject))
+	mux.HandleFunc("GET /projects/{name}", s.auth(s.handleGetProject))
+	mux.HandleFunc("POST /projects/{name}/deploy", s.auth(s.handleDeploy))
+	mux.HandleFunc("POST /projects/{name}/db", s.auth(s.handleCreateDB))
+	mux.HandleFunc("GET /projects/{name}/deployments", s.auth(s.handleListDeployments))
+	mux.HandleFunc("GET /deployments/{id}", s.auth(s.handleGetDeployment))
+	mux.HandleFunc("GET /deployments/{id}/logs", s.auth(s.handleLogs))
+	return mux
+}
+
+func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if s.cfg.Token == "" || subtle.ConstantTimeCompare([]byte(got), []byte(s.cfg.Token)) != 1 {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="slipway"`)
+			writeErr(w, http.StatusUnauthorized, "missing or invalid token")
+			return
+		}
+		next(w, r)
+	}
+}
+
+type projectView struct {
+	ID     int64  `json:"id"`
+	Name   string `json:"name"`
+	Host   string `json:"host"`
+	Status string `json:"status"`
+}
+
+func (s *Server) hostFor(p *store.Project) string { return p.Name + "." + s.cfg.BaseDomain }
+
+func (s *Server) projectView(ctx context.Context, p *store.Project) (projectView, error) {
+	status := "empty"
+	ds, err := s.store.ListDeployments(ctx, p.ID)
+	if err != nil {
+		return projectView{}, err
+	}
+	if len(ds) > 0 {
+		status = ds[0].Status
+	}
+	return projectView{ID: p.ID, Name: p.Name, Host: s.hostFor(p), Status: status}, nil
+}
+
+func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
+	projects, err := s.store.ListProjects(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "list projects: %v", err)
+		return
+	}
+	out := make([]projectView, 0, len(projects))
+	for i := range projects {
+		v, err := s.projectView(r.Context(), &projects[i])
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "%v", err)
+			return
+		}
+		out = append(out, v)
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name string `json:"name"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "%v", err)
+		return
+	}
+	if err := naming.ValidateProjectName(req.Name); err != nil {
+		writeErr(w, http.StatusBadRequest, "%v", err)
+		return
+	}
+	if _, err := s.store.GetProject(r.Context(), req.Name); err == nil {
+		writeErr(w, http.StatusConflict, "project %q already exists", req.Name)
+		return
+	} else if !errors.Is(err, store.ErrNotFound) {
+		writeErr(w, http.StatusInternalServerError, "%v", err)
+		return
+	}
+	p, err := s.store.CreateProject(r.Context(), req.Name)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "create project: %v", err)
+		return
+	}
+	if err := s.store.UpsertDomain(r.Context(), p.ID, s.hostFor(p), false); err != nil {
+		writeErr(w, http.StatusInternalServerError, "record domain: %v", err)
+		return
+	}
+	v, err := s.projectView(r.Context(), p)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "%v", err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, v)
+}
+
+func (s *Server) handleGetProject(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.lookupProject(w, r)
+	if !ok {
+		return
+	}
+	v, err := s.projectView(r.Context(), p)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "%v", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+
+func (s *Server) lookupProject(w http.ResponseWriter, r *http.Request) (*store.Project, bool) {
+	p, err := s.store.GetProject(r.Context(), r.PathValue("name"))
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, "project %q not found", r.PathValue("name"))
+		return nil, false
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "%v", err)
+		return nil, false
+	}
+	return p, true
+}
+
+func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
+	if s.deployer == nil {
+		writeErr(w, http.StatusServiceUnavailable, "no deployer configured")
+		return
+	}
+	project, ok := s.lookupProject(w, r)
+	if !ok {
+		return
+	}
+	if !s.beginDeploy(project.ID) {
+		writeErr(w, http.StatusConflict, "a deployment for %q is already in progress", project.Name)
+		return
+	}
+	dir, err := os.MkdirTemp("", "slipway-src-")
+	if err != nil {
+		s.endDeploy(project.ID)
+		writeErr(w, http.StatusInternalServerError, "create temp dir: %v", err)
+		return
+	}
+
+	source, gitURL := store.SourceTarball, ""
+	switch {
+	case strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data"):
+		r.Body = http.MaxBytesReader(w, r.Body, maxUploadSize)
+		if err := r.ParseMultipartForm(32 << 20); err != nil {
+			s.abortDeploy(w, dir, project.ID, http.StatusRequestEntityTooLarge, "upload rejected: %v", err)
+			return
+		}
+		file, header, err := r.FormFile("source")
+		if err != nil {
+			s.abortDeploy(w, dir, project.ID, http.StatusBadRequest, "multipart field %q is required", "source")
+			return
+		}
+		defer file.Close()
+		if err := intake.Extract(file, header.Filename, dir); err != nil {
+			s.abortDeploy(w, dir, project.ID, http.StatusBadRequest, "%v", err)
+			return
+		}
+	default:
+		var req struct {
+			GitURL string `json:"gitUrl"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil {
+			s.abortDeploy(w, dir, project.ID, http.StatusBadRequest, "%v", err)
+			return
+		}
+		if err := intake.ValidateGitURL(req.GitURL); err != nil {
+			s.abortDeploy(w, dir, project.ID, http.StatusBadRequest, "%v", err)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+		err := intake.FromGit(ctx, req.GitURL, dir)
+		cancel()
+		if err != nil {
+			s.abortDeploy(w, dir, project.ID, http.StatusBadGateway, "%v", err)
+			return
+		}
+		source, gitURL = store.SourceGit, req.GitURL
+	}
+
+	if err := intake.Normalize(dir); err != nil {
+		s.abortDeploy(w, dir, project.ID, http.StatusInternalServerError, "normalise source: %v", err)
+		return
+	}
+	det, err := detect.Detect(os.DirFS(dir))
+	if err != nil {
+		s.abortDeploy(w, dir, project.ID, http.StatusUnprocessableEntity, "%v", err)
+		return
+	}
+
+	d, err := s.store.CreateDeployment(r.Context(), project.ID, source, gitURL, string(det.Framework))
+	if err != nil {
+		s.abortDeploy(w, dir, project.ID, http.StatusInternalServerError, "create deployment: %v", err)
+		return
+	}
+	logs := s.logBuffer(d.ID)
+	logs.Printf("detected %s on port %d", det.Framework, det.Port)
+
+	go s.runPipeline(project, d, dir, det, logs)
+	writeJSON(w, http.StatusAccepted, newDeploymentView(d))
+}
+
+func (s *Server) abortDeploy(w http.ResponseWriter, dir string, projectID int64, status int, format string, args ...any) {
+	os.RemoveAll(dir)
+	s.endDeploy(projectID)
+	writeErr(w, status, format, args...)
+}
+
+func (s *Server) runPipeline(project *store.Project, d *store.Deployment, dir string, det detect.Result, logs *LogBuffer) {
+	defer os.RemoveAll(dir)
+	defer s.endDeploy(project.ID)
+	defer logs.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	defer cancel()
+
+	image, err := s.deployer.Deploy(ctx, DeployRequest{
+		Project:       project,
+		DeploymentID:  d.ID,
+		Dir:           dir,
+		Detect:        det,
+		Logs:          logs,
+		MarkDeploying: func() { s.store.SetDeploymentStatus(ctx, d.ID, store.StatusDeploying, "") },
+	})
+	if err != nil {
+		slog.Error("deploy failed", "deployment", d.ID, "project", project.Name, "err", err)
+		logs.Printf("failed: %v", err)
+		s.store.SetDeploymentStatus(ctx, d.ID, store.StatusFailed, summarize(err))
+		return
+	}
+	s.store.SetDeploymentImage(ctx, d.ID, image)
+	s.store.SetDeploymentStatus(ctx, d.ID, store.StatusRunning, "")
+	logs.Printf("live at http://%s", s.hostFor(project))
+}
+
+func summarize(err error) string {
+	s := err.Error()
+	if len(s) > 500 {
+		return s[:500] + "…"
+	}
+	return s
+}
+
+func (s *Server) beginDeploy(projectID int64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.inflight[projectID] {
+		return false
+	}
+	s.inflight[projectID] = true
+	return true
+}
+
+func (s *Server) endDeploy(projectID int64) {
+	s.mu.Lock()
+	delete(s.inflight, projectID)
+	s.mu.Unlock()
+}
+
+func (s *Server) logBuffer(deploymentID int64) *LogBuffer {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b := s.logs[deploymentID]
+	if b == nil {
+		b = NewLogBuffer()
+		s.logs[deploymentID] = b
+	}
+	return b
+}
+
+type deploymentView struct {
+	ID         int64  `json:"id"`
+	ProjectID  int64  `json:"projectId"`
+	Status     string `json:"status"`
+	Source     string `json:"source"`
+	GitURL     string `json:"gitUrl,omitempty"`
+	Image      string `json:"image,omitempty"`
+	Framework  string `json:"framework"`
+	Error      string `json:"error,omitempty"`
+	CreatedAt  string `json:"createdAt"`
+	FinishedAt string `json:"finishedAt,omitempty"`
+	LogsURL    string `json:"logsUrl"`
+}
+
+func newDeploymentView(d *store.Deployment) deploymentView {
+	v := deploymentView{
+		ID:        d.ID,
+		ProjectID: d.ProjectID,
+		Status:    d.Status,
+		Source:    d.Source,
+		GitURL:    d.GitURL,
+		Image:     d.Image,
+		Framework: d.Framework,
+		Error:     d.ErrorSummary,
+		CreatedAt: d.CreatedAt.UTC().Format(time.RFC3339),
+		LogsURL:   fmt.Sprintf("/deployments/%d/logs", d.ID),
+	}
+	if !d.FinishedAt.IsZero() {
+		v.FinishedAt = d.FinishedAt.UTC().Format(time.RFC3339)
+	}
+	return v
+}
+
+func (s *Server) handleListDeployments(w http.ResponseWriter, r *http.Request) {
+	project, ok := s.lookupProject(w, r)
+	if !ok {
+		return
+	}
+	ds, err := s.store.ListDeployments(r.Context(), project.ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "%v", err)
+		return
+	}
+	out := make([]deploymentView, 0, len(ds))
+	for i := range ds {
+		out = append(out, newDeploymentView(&ds[i]))
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) lookupDeployment(w http.ResponseWriter, r *http.Request) (*store.Deployment, bool) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid deployment id")
+		return nil, false
+	}
+	d, err := s.store.GetDeployment(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, "deployment %d not found", id)
+		return nil, false
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "%v", err)
+		return nil, false
+	}
+	return d, true
+}
+
+func (s *Server) handleGetDeployment(w http.ResponseWriter, r *http.Request) {
+	d, ok := s.lookupDeployment(w, r)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, newDeploymentView(d))
+}
+
+func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
+	d, ok := s.lookupDeployment(w, r)
+	if !ok {
+		return
+	}
+	buf := s.logBuffer(d.ID)
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeErr(w, http.StatusInternalServerError, "streaming unsupported")
+		return
+	}
+
+	ch, cancel := buf.Subscribe()
+	defer cancel()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case line, ok := <-ch:
+			if !ok {
+				if buf.Done() {
+					fmt.Fprint(w, "event: end\ndata: \n\n")
+					flusher.Flush()
+				}
+				return
+			}
+			fmt.Fprintf(w, "data: %s\n\n", line)
+			flusher.Flush()
+		}
+	}
+}
+
+func (s *Server) handleCreateDB(w http.ResponseWriter, r *http.Request) {
+	if s.db == nil {
+		writeErr(w, http.StatusNotImplemented, "database provisioning is not configured")
+		return
+	}
+	project, ok := s.lookupProject(w, r)
+	if !ok {
+		return
+	}
+	svc, err := s.db.Provision(r.Context(), project)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "provision database: %v", err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"kind":     svc.Kind,
+		"database": svc.DBName,
+		"user":     svc.DBUser,
+	})
+}
+
+func decodeJSON(w http.ResponseWriter, r *http.Request, v any) error {
+	return json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(v)
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		slog.Error("write response", "err", err)
+	}
+}
+
+func writeErr(w http.ResponseWriter, status int, format string, args ...any) {
+	writeJSON(w, status, map[string]string{"error": fmt.Sprintf(format, args...)})
+}

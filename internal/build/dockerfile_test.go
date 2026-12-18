@@ -1,0 +1,141 @@
+package build
+
+import (
+	"strings"
+	"testing"
+	"testing/fstest"
+
+	"github.com/cuixiaojun001/slipway/internal/detect"
+)
+
+func fsWith(files map[string]string) fstest.MapFS {
+	fsys := fstest.MapFS{}
+	for name, content := range files {
+		fsys[name] = &fstest.MapFile{Data: []byte(content)}
+	}
+	return fsys
+}
+
+func requireLines(t *testing.T, df string, wants ...string) {
+	t.Helper()
+	lines := strings.Split(df, "\n")
+	for _, want := range wants {
+		found := false
+		for _, l := range lines {
+			if l == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("Dockerfile is missing line %q\n%s", want, df)
+		}
+	}
+}
+
+func forbidLines(t *testing.T, df string, prefix string) {
+	t.Helper()
+	for _, l := range strings.Split(df, "\n") {
+		if strings.HasPrefix(l, prefix) {
+			t.Errorf("Dockerfile must not contain %q\n%s", l, df)
+		}
+	}
+}
+
+func TestNodeDockerfileWithScripts(t *testing.T) {
+	fsys := fsWith(map[string]string{
+		"package.json":    `{"scripts":{"build":"next build","start":"next start"}}`,
+		"pnpm-lock.yaml":  "",
+		"src/app/page.tsx": "",
+	})
+	df, err := Dockerfile(fsys, detect.Result{Framework: detect.Next, Port: 3000, PackageManager: "pnpm", BuildScript: "build", StartScript: "start"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireLines(t, df,
+		"FROM node:22-alpine",
+		"COPY package.json pnpm-lock.yaml ./",
+		"RUN corepack enable && pnpm install --frozen-lockfile",
+		"RUN pnpm run build",
+		"USER node",
+		"EXPOSE 3000",
+		"CMD pnpm run start",
+	)
+	forbidLines(t, df, "COPY package-lock.json")
+}
+
+func TestNodeDockerfileNpmWithoutScripts(t *testing.T) {
+	fsys := fsWith(map[string]string{"package.json": `{"dependencies":{"express":"5"}}`})
+	df, err := Dockerfile(fsys, detect.Result{Framework: detect.Node, Port: 3000, PackageManager: "npm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireLines(t, df, "RUN npm install", "CMD npm run start")
+	for _, l := range strings.Split(df, "\n") {
+		if strings.HasPrefix(l, "RUN ") && l != "RUN npm install" && !strings.HasPrefix(l, "RUN chown") {
+			t.Errorf("Node app without a build script must not have a build step, found %q", l)
+		}
+	}
+}
+
+func TestNextDockerfileWithoutScriptsFallsBackToNextCli(t *testing.T) {
+	fsys := fsWith(map[string]string{"package.json": `{"dependencies":{"next":"15"}}`, "package-lock.json": ""})
+	df, err := Dockerfile(fsys, detect.Result{Framework: detect.Next, Port: 3000, PackageManager: "npm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireLines(t, df, "RUN npm ci", "RUN npx next build", "CMD npx next start")
+}
+
+func TestViteDockerfile(t *testing.T) {
+	fsys := fsWith(map[string]string{"package.json": `{"scripts":{"build":"vite build"}}`, "yarn.lock": ""})
+	df, err := Dockerfile(fsys, detect.Result{Framework: detect.Vite, Port: 80, PackageManager: "yarn", BuildScript: "build"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireLines(t, df,
+		"FROM node:22-alpine AS build",
+		"COPY package.json yarn.lock ./",
+		"RUN corepack enable && yarn install --frozen-lockfile",
+		"RUN yarn build",
+		"FROM nginx:alpine",
+		"COPY --from=build /app/dist /usr/share/nginx/html",
+		"COPY "+NginxConfPath+" /etc/nginx/conf.d/default.conf",
+		"EXPOSE 80",
+	)
+}
+
+func TestPythonDockerfiles(t *testing.T) {
+	t.Run("fastapi with main.py", func(t *testing.T) {
+		fsys := fsWith(map[string]string{"requirements.txt": "fastapi\n", "main.py": ""})
+		df, err := Dockerfile(fsys, detect.Result{Framework: detect.PythonWeb, Port: 8000, ServerKind: detect.ServerASGI})
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireLines(t, df, "FROM python:3.12-slim", "RUN pip install --no-cache-dir -r requirements.txt", "RUN pip install --no-cache-dir uvicorn", "USER app", "EXPOSE 8000", `CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]`)
+	})
+
+	t.Run("flask with app.py and pyproject", func(t *testing.T) {
+		fsys := fsWith(map[string]string{"pyproject.toml": "[project]\n", "app.py": ""})
+		df, err := Dockerfile(fsys, detect.Result{Framework: detect.PythonWeb, Port: 8000, ServerKind: detect.ServerWSGI})
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireLines(t, df, "RUN pip install --no-cache-dir .", "RUN pip install --no-cache-dir gunicorn", `CMD ["gunicorn", "--bind", "0.0.0.0:8000", "app:app"]`)
+	})
+
+	t.Run("streamlit picks streamlit_app.py", func(t *testing.T) {
+		fsys := fsWith(map[string]string{"requirements.txt": "streamlit\n", "streamlit_app.py": ""})
+		df, err := Dockerfile(fsys, detect.Result{Framework: detect.Streamlit, Port: 8501})
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireLines(t, df, "EXPOSE 8501", `CMD ["streamlit", "run", "streamlit_app.py", "--server.address", "0.0.0.0", "--server.port", "8501", "--server.headless", "true"]`)
+	})
+}
+
+func TestDockerfileRejectsExistingDockerfile(t *testing.T) {
+	if _, err := Dockerfile(fstest.MapFS{}, detect.Result{Framework: detect.Dockerfile}); err == nil {
+		t.Fatal("expected an error for projects that already have a Dockerfile")
+	}
+}
