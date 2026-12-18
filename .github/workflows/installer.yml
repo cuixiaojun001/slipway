@@ -37,28 +37,47 @@ jobs:
       - name: Run the installer
         run: sudo -E bash install/install.sh --image "$IMAGE" --image-tar /tmp/slipway-server.tar --skip-cli
 
+      - name: Run the installer a second time (idempotency)
+        run: sudo -E bash install/install.sh --image "$IMAGE" --image-tar /tmp/slipway-server.tar --skip-cli
+
       - name: Deploy the Next.js example through the CLI
         run: |
           export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
-          TOKEN="$(sudo kubectl -n slipway get secret slipway-secrets -o jsonpath='{.data.SLIPWAY_TOKEN}' | base64 -d)"
-          IP="$(sudo kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')"
+          TOKEN="$(kubectl -n slipway get secret slipway-secrets -o jsonpath='{.data.SLIPWAY_TOKEN}' | base64 -d)"
+          IP="$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')"
           export SLIPWAY_CONFIG="$RUNNER_TEMP/slipway-config.json"
           /tmp/slipway login "http://api.$IP.nip.io" --token "$TOKEN"
           cd examples/next-app && /tmp/slipway deploy
 
       - name: Check the app answers
         run: |
-          IP="$(sudo kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')"
+          IP="$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')"
           curl -fsS --retry 5 --retry-delay 3 "http://next-app.$IP.nip.io/" | tee /tmp/app.html
           grep -q "deployed with Slipway" /tmp/app.html
+
+      - name: Exercise env, database, rollback and delete through the CLI
+        run: |
+          export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+          export SLIPWAY_CONFIG="$RUNNER_TEMP/slipway-config.json"
+          IP="$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')"
+          cd examples/next-app && /tmp/slipway deploy
+          /tmp/slipway env set GREETING=hello next-app
+          /tmp/slipway db create next-app
+          /tmp/slipway rollback next-app
+          cd ../fastapi-app && /tmp/slipway deploy
+          curl -fsS --retry 5 --retry-delay 3 "http://fastapi-app.$IP.nip.io/api/db" | tee /tmp/db.json
+          grep -q "PostgreSQL" /tmp/db.json
+          /tmp/slipway delete fastapi-app --yes
+          for i in 1 2 3 4 5 6; do kubectl get namespace prj-2 >/dev/null 2>&1 || break; sleep 10; done
+          if kubectl get namespace prj-2 >/dev/null 2>&1; then echo "namespace prj-2 still exists"; exit 1; fi
 
       - name: Collect diagnostics on failure
         if: failure()
         run: |
           export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
-          sudo -E kubectl -n slipway get pods -o wide || true
-          sudo -E kubectl -n slipway get events --sort-by=.lastTimestamp | tail -n 40 || true
+          kubectl -n slipway get pods -o wide || true
+          kubectl -n slipway get events --sort-by=.lastTimestamp | tail -n 40 || true
           for d in slipway-server slipway-buildkit slipway-postgres; do
-            sudo -E kubectl -n slipway logs "deployment/$d" --tail=50 || true
+            kubectl -n slipway logs "deployment/$d" --tail=50 || true
           done
           sudo journalctl -u k3s --no-pager -n 60 || true
