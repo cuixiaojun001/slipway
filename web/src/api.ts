@@ -67,6 +67,7 @@ export type Project = {
 export type GitHubStatus = {
   configured: boolean;
   appName?: string;
+  publicUrl?: string;
   installUrl?: string;
   webhookUrl?: string;
   installations: { id: number; account: string; repositories: { fullName: string; private: boolean; defaultBranch: string }[] }[];

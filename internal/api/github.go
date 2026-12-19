@@ -197,11 +197,13 @@ func (s *Server) handleGitHubStatus(w http.ResponseWriter, r *http.Request) {
 	out := struct {
 		Configured    bool               `json:"configured"`
 		AppName       string             `json:"appName,omitempty"`
+		PublicURL     string             `json:"publicUrl,omitempty"`
 		InstallURL    string             `json:"installUrl,omitempty"`
 		WebhookURL    string             `json:"webhookUrl,omitempty"`
 		Installations []installationView `json:"installations"`
 	}{Installations: []installationView{}}
 	app := s.githubApp()
+	out.PublicURL = s.publicOrigin()
 	if !app.Configured() {
 		writeJSON(w, http.StatusOK, out)
 		return

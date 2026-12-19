@@ -196,6 +196,8 @@ sequenceDiagram
   S->>S: 校验 HMAC 签名 → 找到关联了该仓库且开启自动部署的项目 → 自动部署
 ```
 
+> 前提：GitHub 要求回跳地址和 Webhook 地址都是**公网可访问的 https 地址**（`http://localhost` 也不接受）。装在有域名的服务器上时安装脚本会自动配置；纯本地开发需要借助 https 隧道。
+
 创建这个 App 不需要手填十几项：面板 GitHub 页的 **Create GitHub App** 按钮会把一份预填好的清单（名称、权限、事件、Webhook 地址）提交到 GitHub，你只需在 GitHub 上点"Create"；GitHub 随即把 App ID 和私钥回传给 server 保存（存进数据库的 settings 表，立即生效，不用重启），并顺手通过 API 设置 webhook 密钥。
 
 几个设计点：

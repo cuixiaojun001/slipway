@@ -17,7 +17,7 @@ AI 编程工具让任何人都能写出能跑的代码，但"在我电脑上能�
 - **AI agent**：`slipway mcp` 把同样的能力以 [Model Context Protocol](https://modelcontextprotocol) 工具的形式开放，Claude Code、Cursor 可以直接替你上线。
 - **框架识别**：Next.js、Vite、Node、FastAPI、Flask、Streamlit 和纯 HTML 站点自动识别；项目里有 `Dockerfile` 则优先使用。
 - **数据**：一条命令为项目创建独立的 Postgres 数据库，并注入 `DATABASE_URL`。
-- **GitHub 集成**：面板上一键创建 GitHub App，然后选择自己的仓库（含私有仓库）部署，并开启"推送时自动部署"。
+- **GitHub 集成**：面板上一键创建 GitHub App，然后选择自己的仓库（含私有仓库）部署，并开启"推送时自动部署"（需要一个带域名的 https 服务器）。
 - **HTTPS**：安装时提供邮箱，每个应用自动获得 Let's Encrypt 证书。
 
 ## 工作原理

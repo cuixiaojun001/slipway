@@ -31,6 +31,11 @@ export function GitHubSettings() {
 
       {s && !s.configured && (
         <div className="stack">
+          {s.publicUrl?.startsWith("http://") && (
+            <div className="alert alert-info">
+              This server reaches the internet at <span className="mono">{s.publicUrl}</span>, which is not public https. GitHub only accepts an https public address for the app callback and for push events, so the one-click setup works once Slipway runs on a server with a domain (the installer configures that automatically) or once <span className="mono">SLIPWAY_PUBLIC_API_URL</span> points at an https tunnel.
+            </div>
+          )}
           <CreateAppCard />
         </div>
       )}
