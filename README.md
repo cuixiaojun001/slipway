@@ -15,7 +15,7 @@ AI coding tools let anyone produce working code, but "it works on my machine" is
 - **Dashboard** (Vercel-style): projects, drag-and-drop zip deploys, live build logs, rollbacks, environment variables, database creation and project deletion.
 - **CLI**: `login`, `deploy`, `status`, `logs`, `db create`, `env`, `rollback`, `delete`.
 - **AI agents**: `slipway mcp` exposes the same powers as [Model Context Protocol](https://modelcontextprotocol) tools, so Claude Code or Cursor can ship for you.
-- **Frameworks**: Next.js, Vite, Node, FastAPI, Flask, Streamlit and plain HTML sites are detected automatically; a `Dockerfile` in the project always wins.
+- **Frameworks**: Next.js, Vite, Node, FastAPI, Flask, Streamlit, Go, PHP, Rust and plain HTML sites are detected automatically; a `Dockerfile` in the project always wins.
 - **Data**: one command creates a Postgres database per project and injects `DATABASE_URL`.
 - **GitHub integration**: create a GitHub App in one click from the dashboard, then deploy your own (including private) repositories and redeploy on every push (needs an https server address).
 - **HTTPS**: pass an email to the installer and every app gets a Let's Encrypt certificate.

@@ -111,7 +111,7 @@ CNB 是一个由 Heroku / Google / VMware 等共同推动的开放标准，目�
 
 | 步骤 | 做什么 | 代码位置 |
 |---|---|---|
-| 识别 | 看文件判断类型：有 `Dockerfile` 就用它；有 `package.json` 看 Next.js / Vite / 普通 Node；有 `requirements.txt` 看 FastAPI / Flask / Streamlit；只有 `index.html` 就是纯静态站 | `internal/detect` |
+| 识别 | 看文件判断类型：有 `Dockerfile` 就用它；有 `package.json` 看 Next.js / Vite / 普通 Node；有 `requirements.txt` 看 FastAPI / Flask / Streamlit；有 `go.mod` 是 Go；有 `composer.json` 或 `index.php` 是 PHP；有 `Cargo.toml` 是 Rust；只有 `index.html` 就是纯静态站 | `internal/detect` |
 | 生成 Dockerfile | 为每种类型写一份可读的 Dockerfile：多阶段构建、依赖用缓存挂载加速、以非 root 运行、暴露正确端口 | `internal/build` |
 | 构建 | server 通过 gRPC 把**源码目录流式传给 BuildKit**，指定 Dockerfile 前端和输出方式为"推送镜像" | `internal/deployer/buildkit.go` |
 | 推送 | BuildKit 把结果推到 `localhost:5000`——这是与 BuildKit **同一个 Pod 里的 registry sidecar** | 见下文"为什么 registry 是 sidecar" |

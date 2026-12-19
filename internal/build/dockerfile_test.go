@@ -142,6 +142,33 @@ func TestStaticDockerfile(t *testing.T) {
 	requireLines(t, df, "FROM nginx:alpine", "COPY . /usr/share/nginx/html", "COPY "+NginxConfPath+" /etc/nginx/conf.d/default.conf", "EXPOSE 80")
 }
 
+func TestGoPHPAndRustDockerfiles(t *testing.T) {
+	df, err := Dockerfile(fstest.MapFS{}, detect.Result{Framework: detect.Go, Port: 8080})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireLines(t, df, "FROM golang:1.23-alpine AS build", "RUN --mount=type=cache,target=/go/pkg/mod go mod download", "COPY --from=build /out/app /app", "USER app", "EXPOSE 8080", `CMD ["/app"]`)
+	if !strings.Contains(df, "CGO_ENABLED=0 go build -o /out/app .") {
+		t.Errorf("go build command missing:\n%s", df)
+	}
+
+	fsys := fsWith(map[string]string{"composer.json": "{}", "index.php": ""})
+	df, err = Dockerfile(fsys, detect.Result{Framework: detect.PHP, Port: 8080})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireLines(t, df, "FROM composer:2 AS deps", "RUN composer install --no-dev --no-interaction --no-progress --ignore-platform-reqs", "FROM php:8.3-apache", "RUN apt-get update && apt-get install -y --no-install-recommends libpq-dev && rm -rf /var/lib/apt/lists/* && docker-php-ext-install pdo pdo_pgsql", "COPY --from=deps /app/vendor /var/www/html/vendor", "COPY . /var/www/html")
+
+	df, err = Dockerfile(fstest.MapFS{}, detect.Result{Framework: detect.Rust, Port: 8080, BuildScript: "my-api"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireLines(t, df, "FROM rust:1-alpine AS build", "COPY --from=build /out-app /app", "EXPOSE 8080")
+	if !strings.Contains(df, "cargo build --release && cp target/release/my-api /out-app") {
+		t.Errorf("cargo build command missing:\n%s", df)
+	}
+}
+
 func TestDockerfileRejectsExistingDockerfile(t *testing.T) {
 	if _, err := Dockerfile(fstest.MapFS{}, detect.Result{Framework: detect.Dockerfile}); err == nil {
 		t.Fatal("expected an error for projects that already have a Dockerfile")

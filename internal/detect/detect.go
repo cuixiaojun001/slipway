@@ -19,9 +19,12 @@ const (
 	PythonWeb  Framework = "python-web"
 	Streamlit  Framework = "streamlit"
 	Static     Framework = "static"
+	Go         Framework = "go"
+	PHP        Framework = "php"
+	Rust       Framework = "rust"
 )
 
-var ErrUnsupported = errors.New("detect: unsupported project (no Dockerfile, package.json, index.html or Python web app found)")
+var ErrUnsupported = errors.New("detect: unsupported project (no Dockerfile, package.json, index.html, Python, Go, PHP or Rust app found)")
 
 // ServerKind tells the build recipe which server to run for a Python web app.
 const (
@@ -49,6 +52,8 @@ func DefaultPort(framework Framework) int {
 		return 8000
 	case Streamlit:
 		return 8501
+	case Go, PHP, Rust:
+		return 8080
 	}
 	return 0
 }
@@ -68,10 +73,52 @@ func Detect(fsys fs.FS) (Result, error) {
 			return r, nil
 		}
 	}
+	if exists(fsys, "go.mod") {
+		return Result{Framework: Go, Port: 8080, BuildScript: firstGoModule(fsys)}, nil
+	}
+	if exists(fsys, "composer.json") || (exists(fsys, "index.php") && !exists(fsys, "index.html")) {
+		return Result{Framework: PHP, Port: 8080}, nil
+	}
+	if exists(fsys, "Cargo.toml") {
+		return Result{Framework: Rust, Port: 8080, BuildScript: cargoPackageName(fsys)}, nil
+	}
 	if exists(fsys, "index.html") {
 		return Result{Framework: Static, Port: 80}, nil
 	}
 	return Result{}, ErrUnsupported
+}
+
+// firstGoModule returns the module path; it is informational for the build recipe.
+func firstGoModule(fsys fs.FS) string {
+	b, err := fs.ReadFile(fsys, "go.mod")
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if strings.HasPrefix(line, "module ") {
+			return strings.TrimSpace(strings.TrimPrefix(line, "module "))
+		}
+	}
+	return ""
+}
+
+// cargoPackageName reads the binary name from Cargo.toml so the runtime image can copy it.
+func cargoPackageName(fsys fs.FS) string {
+	b, err := fs.ReadFile(fsys, "Cargo.toml")
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "name") {
+			for _, part := range strings.SplitN(line, "=", 2) {
+				if strings.Contains(part, "\"") || strings.Contains(part, "'") {
+					return strings.Trim(strings.TrimSpace(part), "\"'")
+				}
+			}
+		}
+	}
+	return "app"
 }
 
 func exists(fsys fs.FS, name string) bool {

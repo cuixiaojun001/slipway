@@ -13,6 +13,10 @@ const (
 	bunImage    = "oven/bun:1"
 	pythonImage = "python:3.12-slim"
 	nginxImage  = "nginx:alpine"
+	goImage     = "golang:1.23-alpine"
+	rustImage   = "rust:1-alpine"
+	phpImage    = "php:8.3-apache"
+	alpineImage = "alpine:3.20"
 
 	// NginxConfPath is where the server writes NginxConf inside the build context.
 	NginxConfPath = ".slipway/nginx.conf"
@@ -43,6 +47,12 @@ func Dockerfile(fsys fs.FS, r detect.Result) (string, error) {
 		return streamlitDockerfile(fsys), nil
 	case detect.Static:
 		return staticDockerfile(), nil
+	case detect.Go:
+		return goDockerfile(), nil
+	case detect.PHP:
+		return phpDockerfile(fsys), nil
+	case detect.Rust:
+		return rustDockerfile(r), nil
 	case detect.Dockerfile:
 		return "", fmt.Errorf("build: project already has a Dockerfile")
 	}
@@ -217,6 +227,74 @@ func streamlitDockerfile(fsys fs.FS) string {
 	lines := pythonBase(fsys, "streamlit")
 	cmd := `CMD ["streamlit", "run", "` + entry + `", "--server.address", "0.0.0.0", "--server.port", "8501", "--server.headless", "true"]`
 	return render(append(lines, pythonTail(8501, cmd)...))
+}
+
+// goDockerfile builds the module with cached modules and runs the binary on a small image.
+func goDockerfile() string {
+	return render([]string{
+		"FROM " + goImage + " AS build",
+		"WORKDIR /app",
+		"ENV GOPROXY=https://proxy.golang.org,https://goproxy.cn,direct",
+		"COPY go.mod go.sum* ./",
+		"RUN --mount=type=cache,target=/go/pkg/mod go mod download",
+		"COPY . .",
+		"RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=0 go build -o /out/app .",
+		"",
+		"FROM " + alpineImage,
+		"RUN apk add --no-cache ca-certificates",
+		"COPY --from=build /out/app /app",
+		"RUN adduser -D -u 10001 app && mkdir /data && chown app /data",
+		"USER app",
+		"EXPOSE 8080",
+		`CMD ["/app"]`,
+	})
+}
+
+// phpDockerfile serves a PHP site with Apache and PDO Postgres; composer dependencies
+// are installed in a separate stage when a composer.json exists.
+func phpDockerfile(fsys fs.FS) string {
+	lines := []string{}
+	if has(fsys, "composer.json") {
+		lines = append(lines,
+			"FROM composer:2 AS deps",
+			"WORKDIR /app",
+			"COPY . .",
+			"RUN composer install --no-dev --no-interaction --no-progress --ignore-platform-reqs",
+		)
+	}
+	lines = append(lines,
+		"FROM "+phpImage,
+		"RUN apt-get update && apt-get install -y --no-install-recommends libpq-dev && rm -rf /var/lib/apt/lists/* && docker-php-ext-install pdo pdo_pgsql",
+	)
+	if has(fsys, "composer.json") {
+		lines = append(lines, "COPY --from=deps /app/vendor /var/www/html/vendor")
+	}
+	lines = append(lines,
+		"COPY . /var/www/html",
+		"EXPOSE 8080",
+	)
+	return render(lines)
+}
+
+// rustDockerfile builds the crate in release mode with cached cargo registries.
+func rustDockerfile(r detect.Result) string {
+	name := r.BuildScript
+	if name == "" {
+		name = "app"
+	}
+	return render([]string{
+		"FROM " + rustImage + " AS build",
+		"WORKDIR /app",
+		"COPY . .",
+		"RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/app/target cargo build --release && cp target/release/" + name + " /out-app",
+		"",
+		"FROM " + alpineImage,
+		"RUN apk add --no-cache ca-certificates && adduser -D -u 10001 app",
+		"COPY --from=build /out-app /app",
+		"USER app",
+		"EXPOSE 8080",
+		`CMD ["/app"]`,
+	})
 }
 
 // staticDockerfile serves a plain HTML/CSS/JS site; NginxConf must be written into the context.
