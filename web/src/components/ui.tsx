@@ -189,6 +189,8 @@ export function DeployModal({
   onDeployed: (name: string, deployment: Deployment) => void;
 }) {
   const [name, setName] = useState(projectName ?? "");
+  const [mode, setMode] = useState<"upload" | "git">("upload");
+  const [repoUrl, setRepoUrl] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -201,12 +203,19 @@ export function DeployModal({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
+  const repoName = repoUrl.replace(/\/+$/, "").split(/[/:]/).pop()?.replace(/\.git$/i, "") ?? "";
+
   async function upload() {
-    if (!file) return;
+    if (mode === "upload" && !file) return;
+    if (mode === "git" && !/^https?:\/\//.test(repoUrl.trim())) {
+      setError("Enter a public Git repository URL starting with http(s)://");
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
-      const target = (name || file.name.replace(/\.(zip|tar\.gz|tgz)$/i, ""))
+      const base = mode === "git" ? repoName : file!.name.replace(/\.(zip|tar\.gz|tgz)$/i, "");
+      const target = (name || base)
         .toLowerCase()
         .replace(/[^a-z0-9-]+/g, "-")
         .replace(/^-+|-+$/g, "")
@@ -217,7 +226,7 @@ export function DeployModal({
       } catch (err) {
         if (!(err instanceof ApiError && err.status === 409)) throw err;
       }
-      const deployment = await api.deploy(target, file);
+      const deployment = mode === "git" ? await api.deployRepo(target, repoUrl.trim()) : await api.deploy(target, file!);
       onDeployed(target, deployment);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -232,16 +241,28 @@ export function DeployModal({
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="modal card">
         <h2>{projectName ? `Deploy to ${projectName}` : "Add a project"}</h2>
+        <div className="segmented">
+          <button className={mode === "upload" ? "active" : ""} onClick={() => setMode("upload")}><Icon.upload size={14} /> Upload a zip</button>
+          <button className={mode === "git" ? "active" : ""} onClick={() => setMode("git")}><Icon.github size={14} /> Git repository</button>
+        </div>
         <p className="muted">
-          Drop a zip of your app, for example an export from Bolt or Lovable, or anything with an{" "}
-          <code>index.html</code>, <code>package.json</code> or <code>requirements.txt</code>.
+          {mode === "upload"
+            ? "Drop a zip of your app, for example an export from Bolt or Lovable, or anything with an index.html, package.json or requirements.txt."
+            : "Public repository only for now: Slipway clones the default branch and builds it like an upload. Private repositories and deploy-on-push are on the roadmap."}
         </p>
         {!projectName && (
           <label className="field">
             <span>Project name</span>
-            <input value={name} onChange={(e) => setName(e.target.value)} placeholder="my-app (defaults to the file name)" />
+            <input value={name} onChange={(e) => setName(e.target.value)} placeholder={mode === "git" ? "my-app (defaults to the repository name)" : "my-app (defaults to the file name)"} />
           </label>
         )}
+        {mode === "git" && (
+          <label className="field">
+            <span>Repository URL</span>
+            <input className="mono" value={repoUrl} onChange={(e) => setRepoUrl(e.target.value)} placeholder="https://github.com/you/your-app" />
+          </label>
+        )}
+        {mode === "upload" && (
         <div
           className={`dropzone ${dragging ? "dragging" : ""} ${file ? "has-file" : ""}`}
           onClick={() => inputRef.current?.click()}
@@ -279,11 +300,12 @@ export function DeployModal({
             </div>
           )}
         </div>
+        )}
         {error && <div className="alert alert-error"><Icon.alert size={16} /><span>{error}</span></div>}
         <div className="modal-actions">
           <button className="btn btn-ghost" onClick={onClose} disabled={busy}>Cancel</button>
-          <button className="btn btn-primary" onClick={upload} disabled={!file || busy}>
-            <Icon.rocket size={14} /> {busy ? "Uploading…" : "Deploy"}
+          <button className="btn btn-primary" onClick={upload} disabled={(mode === "upload" ? !file : !repoUrl.trim()) || busy}>
+            <Icon.rocket size={14} /> {busy ? "Deploying…" : "Deploy"}
           </button>
         </div>
       </div>

@@ -44,11 +44,12 @@ curl -fsSL https://raw.githubusercontent.com/cuixiaojun001/slipway/main/install/
   ... | sudo bash -s -- --mirror https://docker.1ms.run
 ```
 
-The installer prints the dashboard URL (`http://slipway.<host>`), the API address and your token. Sign in with the token, then drag a zip onto **Add Project**, or use the CLI:
+The installer prints the dashboard URL (`http://slipway.<host>`), the API address and your token. Sign in with the token, then drop a zip or paste a public Git URL into **Add Project**, or use the CLI:
 
 ```bash
 slipway login http://api.<host> --token <token>
 cd my-app && slipway deploy      # uploads the folder, builds it in the cluster, prints the URL
+slipway deploy --repo https://github.com/you/your-app   # or deploy a public Git repository
 slipway env set OPENAI_API_KEY=sk-...   # injected on the next deploy
 slipway db create                # Postgres for this project, DATABASE_URL injected
 slipway rollback                 # back to the previous successful build

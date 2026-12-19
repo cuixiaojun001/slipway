@@ -64,6 +64,8 @@ flowchart LR
 
 ## 3. 一次"部署"背后发生了什么
 
+代码可以来自三种地方：面板拖入的 zip、CLI 打包的当前目录、或一个**公开 Git 仓库地址**（面板的"Git repository"模式和 `slipway deploy --repo` 都走这条路：server 用 `git clone --depth 1` 拉取默认分支后，后续流程与上传完全相同）。私有仓库和"推送即部署"在路线图中。
+
 以 `cd my-app && slipway deploy` 为例：
 
 ```mermaid

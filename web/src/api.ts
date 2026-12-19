@@ -93,6 +93,8 @@ export const api = {
     form.append("source", file);
     return request<Deployment>("POST", `/projects/${name}/deploy`, form);
   },
+  deployRepo: (name: string, gitUrl: string) =>
+    request<Deployment>("POST", `/projects/${name}/deploy`, { gitUrl }),
   rollback: (name: string, toDeploymentId?: number) =>
     request<Deployment>("POST", `/projects/${name}/rollback`, toDeploymentId ? { toDeploymentId } : {}),
   deleteProject: (name: string) => request<void>("DELETE", `/projects/${name}?confirm=true`),

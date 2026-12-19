@@ -44,11 +44,12 @@ curl -fsSL https://raw.githubusercontent.com/cuixiaojun001/slipway/main/install/
   ... | sudo bash -s -- --mirror https://docker.1ms.run
 ```
 
-安装脚本会打印面板地址（`http://slipway.<host>`）、API 地址和 token。用 token 登录面板，把 zip 拖到 **Add Project** 即可；或者使用命令行：
+安装脚本会打印面板地址（`http://slipway.<host>`）、API 地址和 token。用 token 登录面板，在 **Add Project** 里拖入 zip 或填写公开 Git 仓库地址即可；或者使用命令行：
 
 ```bash
 slipway login http://api.<host> --token <token>
 cd my-app && slipway deploy      # 上传目录、在集群内构建、打印 URL
+slipway deploy --repo https://github.com/you/your-app   # 或从公开 Git 仓库部署
 slipway env set OPENAI_API_KEY=sk-...   # 下次部署时注入
 slipway db create                # 为这个项目创建 Postgres，并注入 DATABASE_URL
 slipway rollback                 # 回到上一次成功的构建
