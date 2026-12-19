@@ -1,0 +1,20 @@
+# Placeholder so the Dex pod can start before the installer writes the real configuration.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: slipway-dex
+  namespace: slipway
+data:
+  config.yaml: |
+    issuer: http://dex.localhost
+    storage:
+      config:
+        file: /data/dex.db
+      type: sqlite3
+    web:
+      http: 0.0.0.0:5556
+    telemetry:
+      http: 0.0.0.0:5558
+    enablePasswordDB: true
+    staticClients: []
+    staticPasswords: []
