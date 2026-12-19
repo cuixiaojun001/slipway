@@ -23,11 +23,11 @@ attempt=0
 until bash /slipway/install/install.sh --skip-k3s --skip-cli --local ${MIRROR:+--mirror "$MIRROR"} \
         --image "${SLIPWAY_SERVER_IMAGE:-ghcr.io/cuixiaojun001/slipway/server:dev}"; do
   attempt=$((attempt+1))
-  if [ $attempt -ge 4 ]; then break; fi
-  echo "==> Not everything is up yet (images are still downloading); retrying in 60s ($attempt/3)"
+  if [ $attempt -ge 10 ]; then break; fi
+  echo "==> Not everything is up yet (images are still downloading); retrying in 60s ($attempt/9)"
   sleep 60
 done
-if [ $attempt -lt 4 ]; then
+if [ $attempt -lt 10 ]; then
   cat <<EOM
 
   Slipway is ready: open http://localhost:8080 and create the first account.
