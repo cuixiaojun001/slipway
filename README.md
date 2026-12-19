@@ -75,9 +75,9 @@ With Docker, [k3d](https://k3d.io), `kubectl`, the `vela` CLI and Go installed:
 
 ```bash
 DOCKER_MIRROR=docker.1ms.run hack/dev/up.sh   # k3d cluster, KubeVela, the addon, a locally built server
-./bin/slipway login http://api.127.0.0.1.nip.io --token devtoken
+./bin/slipway login http://localhost:8080      # sign in with the browser and a code
 cd examples/next-app && ../../bin/slipway deploy
-open http://slipway.127.0.0.1.nip.io
+open http://localhost:8080                       # the dashboard; create the first account there
 ```
 
 Set `BASE_DOMAIN=<LAN-IP>.nip.io` to reach the apps from a phone on the same network. Scripts and CI can use `slipway login <url> --token <personal token>` (create one on the dashboard's Personal tokens page); the installer's `--automation-token` provisions an administrator-level static token. The dashboard lives in `web/` (Vite + React) and is embedded into the server binary; run `npm run build` in `web/` after changing it.

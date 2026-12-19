@@ -55,6 +55,40 @@ func TestUsersPreserveOtherSections(t *testing.T) {
 	}
 }
 
+func TestEnsureConfig(t *testing.T) {
+	ctx := context.Background()
+	m := newManager(t)
+	if err := m.UpsertUser(ctx, "dev@example.com", "$2a$10$hash"); err != nil {
+		t.Fatal(err)
+	}
+	// A placeholder written by re-enabling the addon is repaired without losing accounts.
+	if _, err := m.client.CoreV1().ConfigMaps("slipway").Update(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "slipway-dex", Namespace: "slipway"},
+		Data: map[string]string{"config.yaml": "issuer: http://dex.localhost\nstorage:\n  type: sqlite3\nweb:\n  http: 0.0.0.0:5556\nstaticClients: []\nstaticPasswords: []\n"}}, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.EnsureConfig(ctx, "http://localhost/dex", "slipway", "s3", []string{"http://localhost:8080/auth/callback"}); err != nil {
+		t.Fatal(err)
+	}
+	cm, _ := m.client.CoreV1().ConfigMaps("slipway").Get(ctx, "slipway-dex", metav1.GetOptions{})
+	var c map[string]any
+	_ = yaml.Unmarshal([]byte(cm.Data["config.yaml"]), &c)
+	if c["issuer"] != "http://localhost/dex" || c["telemetry"] == nil {
+		t.Fatalf("config not repaired: %v", c)
+	}
+	clients := c["staticClients"].([]any)
+	if len(clients) != 1 || clients[0].(map[string]any)["secret"] != "s3" {
+		t.Fatalf("client not registered: %v", clients)
+	}
+	dep, _ := m.client.AppsV1().Deployments("slipway").Get(ctx, "slipway-dex", metav1.GetOptions{})
+	first := dep.Spec.Template.Annotations["slipway.io/restarted-at"]
+	// An unchanged configuration must not trigger another Dex restart.
+	_ = m.EnsureConfig(ctx, "http://localhost/dex", "slipway", "s3", []string{"http://localhost:8080/auth/callback"})
+	dep, _ = m.client.AppsV1().Deployments("slipway").Get(ctx, "slipway-dex", metav1.GetOptions{})
+	if dep.Spec.Template.Annotations["slipway.io/restarted-at"] != first {
+		t.Fatal("unchanged config must not restart Dex")
+	}
+}
+
 func TestGitHubConnector(t *testing.T) {
 	ctx := context.Background()
 	m := newManager(t)

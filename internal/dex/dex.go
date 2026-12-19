@@ -159,35 +159,58 @@ func (m *Manager) DeleteUser(ctx context.Context, email string) error {
 	return m.write(ctx, c)
 }
 
-// SetClient ensures the server's OAuth client and redirect URIs are registered.
-func (m *Manager) SetClient(ctx context.Context, clientID, secret string, redirectURIs []string) error {
+// EnsureConfig makes the Dex configuration match what the server expects: issuer,
+// storage, listener and the OAuth client. Accounts and connectors that were added
+// through the dashboard are preserved. Nothing is written when the configuration
+// already matches, so ordinary server restarts do not restart Dex.
+func (m *Manager) EnsureConfig(ctx context.Context, issuer, clientID, secret string, redirectURIs []string) error {
 	c, err := m.read(ctx)
 	if err != nil {
 		return err
 	}
-	rawClients, _ := c["staticClients"].([]any)
-	clients := make([]map[string]any, 0, len(rawClients)+1)
-	for _, item := range rawClients {
-		b, _ := yaml.Marshal(item)
-		var cl map[string]any
-		_ = yaml.Unmarshal(b, &cl)
-		clients = append(clients, cl)
+	before, _ := yaml.Marshal(c)
+	if c["issuer"] != issuer {
+		c["issuer"] = issuer
+	}
+	if _, ok := c["storage"]; !ok {
+		c["storage"] = map[string]any{"type": "sqlite3", "config": map[string]any{"file": "/data/dex.db"}}
+	}
+	if _, ok := c["web"]; !ok {
+		c["web"] = map[string]any{"http": "0.0.0.0:5556"}
+	}
+	if _, ok := c["telemetry"]; !ok {
+		c["telemetry"] = map[string]any{"http": "0.0.0.0:5558"}
+	}
+	c["enablePasswordDB"] = true
+	clients := make([]map[string]any, 0)
+	if raw, ok := c["staticClients"].([]any); ok {
+		for _, item := range raw {
+			b, _ := yaml.Marshal(item)
+			var cl map[string]any
+			_ = yaml.Unmarshal(b, &cl)
+			clients = append(clients, cl)
+		}
 	}
 	found := false
-	items := make([]any, 0, len(clients)+1)
 	for _, cl := range clients {
 		if cl["id"] == clientID {
 			cl["redirectURIs"] = redirectURIs
 			cl["secret"] = secret
 			found = true
 		}
-		items = append(items, cl)
 	}
 	if !found {
-		items = append(items, map[string]any{"id": clientID, "secret": secret, "redirectURIs": redirectURIs, "name": "Slipway"})
+		clients = append(clients, map[string]any{"id": clientID, "secret": secret, "redirectURIs": redirectURIs, "name": "Slipway"})
+	}
+	items := make([]any, 0, len(clients))
+	for _, cl := range clients {
+		items = append(items, cl)
 	}
 	c["staticClients"] = items
-	c["enablePasswordDB"] = true
+	after, _ := yaml.Marshal(c)
+	if string(before) == string(after) {
+		return nil
+	}
 	return m.write(ctx, c)
 }
 

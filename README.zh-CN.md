@@ -75,9 +75,9 @@ claude mcp add slipway -- slipway mcp
 
 ```bash
 DOCKER_MIRROR=docker.1ms.run hack/dev/up.sh   # 创建 k3d 集群、安装 KubeVela、启用 addon、构建本地 server
-./bin/slipway login http://api.127.0.0.1.nip.io --token devtoken
+./bin/slipway login http://localhost:8080      # 浏览器里登录并输入验证码
 cd examples/next-app && ../../bin/slipway deploy
-open http://slipway.127.0.0.1.nip.io
+open http://localhost:8080                       # 面板；账号在首次打开时创建
 ```
 
 设置 `BASE_DOMAIN=<局域网IP>.nip.io` 后，同一 Wi-Fi 下的手机也能访问应用。脚本和 CI 可以用 `slipway login <url> --token <个人令牌>`（在面板的个人令牌页创建），安装脚本的 `--automation-token` 则提供一个管理员级的静态令牌。面板代码在 `web/`（Vite + React），会内嵌进 server 二进制；修改后在 `web/` 里执行 `npm run build`。

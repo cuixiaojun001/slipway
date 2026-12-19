@@ -19,9 +19,10 @@ spec:
           args: ["dex", "serve", "/etc/dex/config.yaml"]
           ports:
             - containerPort: 5556
+          # The issuer may live under a path prefix (e.g. /dex in local development),
+          # so probe the port rather than a fixed path.
           readinessProbe:
-            httpGet:
-              path: /healthz
+            tcpSocket:
               port: 5556
             initialDelaySeconds: 3
             periodSeconds: 5

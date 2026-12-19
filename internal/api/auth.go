@@ -386,6 +386,7 @@ type dexUsers interface {
 	UpsertUser(ctx context.Context, email, bcryptHash string) error
 	DeleteUser(ctx context.Context, email string) error
 	SetGitHubConnector(ctx context.Context, clientID, clientSecret, redirectURI, org string) error
+	EnsureConfig(ctx context.Context, issuer, clientID, secret string, redirectURIs []string) error
 	RemoveGitHubConnector(ctx context.Context) error
 	GitHubConnector(ctx context.Context) (dex.GitHubConnector, bool, error)
 }

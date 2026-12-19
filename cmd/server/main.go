@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/cuixiaojun001/slipway/internal/api"
 	"github.com/cuixiaojun001/slipway/internal/auth"
@@ -22,6 +23,20 @@ func main() {
 		slog.Error("server exited", "err", err)
 		os.Exit(1)
 	}
+}
+
+// connectOIDC discovers the issuer, retrying while Dex restarts after a configuration change.
+func connectOIDC(cfg auth.Config, st *store.Store) (*auth.Provider, error) {
+	var lastErr error
+	for attempt := 0; attempt < 20; attempt++ {
+		provider, err := auth.New(context.Background(), cfg, st)
+		if err == nil {
+			return provider, nil
+		}
+		lastErr = err
+		time.Sleep(3 * time.Second)
+	}
+	return nil, lastErr
 }
 
 func env(key, fallback string) string {
@@ -73,7 +88,17 @@ func run() error {
 		PublicURL:  env("SLIPWAY_PUBLIC_API_URL", ""),
 	}, dep, prov)
 	if os.Getenv("SLIPWAY_OIDC_ISSUER") != "" {
-		provider, err := auth.New(context.Background(), auth.Config{
+		var users *dex.Manager
+		if kube != nil && os.Getenv("SLIPWAY_DEX_NAMESPACE") != "" {
+			// Repair the Dex configuration before discovering the issuer: re-enabling the
+			// addon can bring back its placeholder, and discovery would then fail.
+			users = dex.NewManager(kube.Kubernetes(), os.Getenv("SLIPWAY_DEX_NAMESPACE"))
+			if err := users.EnsureConfig(context.Background(), os.Getenv("SLIPWAY_OIDC_ISSUER"), env("SLIPWAY_OIDC_CLIENT_ID", "slipway"),
+				os.Getenv("SLIPWAY_OIDC_CLIENT_SECRET"), []string{os.Getenv("SLIPWAY_OIDC_REDIRECT_URL")}); err != nil {
+				slog.Warn("could not reconcile the Dex configuration; the installer configures it too", "err", err)
+			}
+		}
+		provider, err := connectOIDC(auth.Config{
 			Issuer:            os.Getenv("SLIPWAY_OIDC_ISSUER"),
 			ClientID:          env("SLIPWAY_OIDC_CLIENT_ID", "slipway"),
 			ClientSecret:      os.Getenv("SLIPWAY_OIDC_CLIENT_SECRET"),
@@ -84,14 +109,6 @@ func run() error {
 		}, st)
 		if err != nil {
 			return fmt.Errorf("oidc: %w", err)
-		}
-		var users *dex.Manager
-		if kube != nil && os.Getenv("SLIPWAY_DEX_NAMESPACE") != "" {
-			users = dex.NewManager(kube.Kubernetes(), os.Getenv("SLIPWAY_DEX_NAMESPACE"))
-			if err := users.SetClient(context.Background(), env("SLIPWAY_OIDC_CLIENT_ID", "slipway"), os.Getenv("SLIPWAY_OIDC_CLIENT_SECRET"),
-				[]string{os.Getenv("SLIPWAY_OIDC_REDIRECT_URL")}); err != nil {
-				slog.Warn("could not register the OIDC client with Dex; the installer configures it too", "err", err)
-			}
 		}
 		srv.SetAuth(provider, users)
 	}
