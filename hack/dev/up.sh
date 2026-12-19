@@ -134,6 +134,7 @@ go build -o bin/slipway ./cmd/cli
 docker build -q -t "$IMAGE" .
 k3d image import "$IMAGE" -c "$CLUSTER"
 kubectl -n slipway set image deployment/slipway-server server="$IMAGE"
+kubectl -n slipway patch deployment/slipway-server --type=json   -p '[{"op":"replace","path":"/spec/template/spec/containers/0/imagePullPolicy","value":"Never"}]' >/dev/null
 
 for d in slipway-buildkit slipway-dex slipway-server; do
   n=0

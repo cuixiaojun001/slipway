@@ -304,6 +304,11 @@ if [ -z "$ADDON_DIR" ] || [ ! -f "$ADDON_DIR/metadata.yaml" ]; then
 fi
 vela addon enable "$ADDON_DIR"
 kubectl -n slipway set image deployment/slipway-server server="$IMAGE"
+if [ -n "$IMAGE_TAR" ]; then
+  # The image was imported into containerd directly; never try to pull it.
+  kubectl -n slipway patch deployment/slipway-server --type=json \
+    -p '[{"op":"replace","path":"/spec/template/spec/containers/0/imagePullPolicy","value":"Never"}]' >/dev/null
+fi
 
 # KubeVela applies addon resources asynchronously; wait for the objects before their rollouts.
 for d in slipway-buildkit slipway-dex slipway-server; do
