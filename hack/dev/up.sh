@@ -102,6 +102,26 @@ EOF
 echo "==> enabling the slipway addon"
 vela addon enable ./addon
 
+
+# BuildKit pulls base images from Docker Hub; a mirror helps where that is slow or blocked.
+if [ -n "${DOCKER_MIRROR:-}" ]; then
+  kubectl -n slipway create configmap slipway-buildkit-config \
+    --from-file=buildkitd.toml=<(printf '[registry."docker.io"]\n  mirrors = ["%s"]\n' "$DOCKER_MIRROR") \
+    --dry-run=client -o yaml | kubectl apply -f -
+  kubectl -n slipway rollout restart deployment/slipway-buildkit
+fi
+
+echo "==> building the server image"
+go build -o bin/server ./cmd/server
+go build -o bin/slipway ./cmd/cli
+docker build -q -t "$IMAGE" .
+k3d image import "$IMAGE" -c "$CLUSTER"
+kubectl -n slipway set image deployment/slipway-server server="$IMAGE"
+
+for d in slipway-buildkit slipway-dex slipway-server; do
+  n=0
+  until kubectl -n slipway get "deployment/$d" >/dev/null 2>&1 || [ $n -ge 60 ]; do sleep 2; n=$((n+1)); done
+done
 cat <<EOF2 | kubectl apply -f -
 apiVersion: v1
 kind: ConfigMap
@@ -128,25 +148,8 @@ data:
         secret: $OIDC_SECRET
     staticPasswords: []
 EOF2
-
-# BuildKit pulls base images from Docker Hub; a mirror helps where that is slow or blocked.
-if [ -n "${DOCKER_MIRROR:-}" ]; then
-  kubectl -n slipway create configmap slipway-buildkit-config \
-    --from-file=buildkitd.toml=<(printf '[registry."docker.io"]\n  mirrors = ["%s"]\n' "$DOCKER_MIRROR") \
-    --dry-run=client -o yaml | kubectl apply -f -
-  kubectl -n slipway rollout restart deployment/slipway-buildkit
-fi
-
-echo "==> building the server image"
-go build -o bin/server ./cmd/server
-go build -o bin/slipway ./cmd/cli
-docker build -q -t "$IMAGE" .
-k3d image import "$IMAGE" -c "$CLUSTER"
-kubectl -n slipway set image deployment/slipway-server server="$IMAGE"
-
+kubectl -n slipway rollout restart deployment/slipway-dex >/dev/null
 for d in slipway-buildkit slipway-dex slipway-server; do
-  n=0
-  until kubectl -n slipway get "deployment/$d" >/dev/null 2>&1 || [ $n -ge 60 ]; do sleep 2; n=$((n+1)); done
   kubectl -n slipway rollout status "deployment/$d" --timeout=600s
 done
 kubectl -n slipway wait --for=condition=Ready pod/slipway-postgres-0 --timeout=300s

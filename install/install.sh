@@ -278,8 +278,16 @@ fi
 vela addon enable "$ADDON_DIR"
 kubectl -n slipway set image deployment/slipway-server server="$IMAGE"
 
-# Dex is the identity provider behind account sign-in; accounts are created in the dashboard.
-cat <<DEX_EOF | kubectl apply -f -
+# KubeVela applies addon resources asynchronously; wait for the objects before their rollouts.
+for d in slipway-buildkit slipway-dex slipway-server; do
+  n=0
+  until kubectl -n slipway get "deployment/$d" >/dev/null 2>&1 || [ $n -ge 60 ]; do sleep 2; n=$((n+1)); done
+done
+
+# Dex is the identity provider behind account sign-in. The addon starts it with a
+# placeholder configuration; apply the real one and restart it before the server
+# discovers the issuer.
+cat <<DEX_EOF | kubectl apply -f - >/dev/null 2>&1
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -305,10 +313,9 @@ data:
         secret: $OIDC_SECRET
     staticPasswords: []
 DEX_EOF
-# KubeVela applies addon resources asynchronously; wait for the objects before their rollouts.
+kubectl -n slipway rollout restart deployment/slipway-dex >/dev/null
+
 for d in slipway-buildkit slipway-dex slipway-server; do
-  n=0
-  until kubectl -n slipway get "deployment/$d" >/dev/null 2>&1 || [ $n -ge 60 ]; do sleep 2; n=$((n+1)); done
   kubectl -n slipway rollout status "deployment/$d" --timeout=600s
 done
 kubectl -n slipway rollout status statefulset/slipway-postgres --timeout=600s
