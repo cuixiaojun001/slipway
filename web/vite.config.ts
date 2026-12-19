@@ -7,7 +7,7 @@ const api = process.env.VITE_API_URL ?? "http://api.127.0.0.1.nip.io";
 
 export default defineConfig({
   plugins: [react()],
-  build: { outDir: "dist", emptyOutDir: true },
+  build: { outDir: "dist", emptyOutDir: false },
   server: {
     port: 5173,
     proxy: {

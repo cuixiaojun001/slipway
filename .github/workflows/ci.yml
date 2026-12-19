@@ -14,5 +14,10 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build the dashboard (also type-checks it; the server embeds it)
+        run: npm ci --prefix web && npm run build --prefix web
       - run: go vet ./...
       - run: go test -race ./...
