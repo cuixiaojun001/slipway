@@ -14,19 +14,19 @@ func TestDetect(t *testing.T) {
 		wantErr error
 	}{
 		{
-			name:    "dockerfile wins and exposes port",
-			files:   map[string]string{"Dockerfile": "FROM node:22\nEXPOSE 8080/tcp\n", "package.json": `{"dependencies":{"next":"15"}}`},
-			want:    Result{Framework: Dockerfile, Port: 8080},
+			name:  "dockerfile wins and exposes port",
+			files: map[string]string{"Dockerfile": "FROM node:22\nEXPOSE 8080/tcp\n", "package.json": `{"dependencies":{"next":"15"}}`},
+			want:  Result{Framework: Dockerfile, Port: 8080},
 		},
 		{
-			name:    "dockerfile without expose defaults to 8080",
-			files:   map[string]string{"Dockerfile": "FROM python:3.12\n"},
-			want:    Result{Framework: Dockerfile, Port: 8080},
+			name:  "dockerfile without expose defaults to 8080",
+			files: map[string]string{"Dockerfile": "FROM python:3.12\n"},
+			want:  Result{Framework: Dockerfile, Port: 8080},
 		},
 		{
 			name: "next with pnpm",
 			files: map[string]string{
-				"package.json":  `{"dependencies":{"next":"15.1.0","react":"19"},"scripts":{"build":"next build","start":"next start"}}`,
+				"package.json":   `{"dependencies":{"next":"15.1.0","react":"19"},"scripts":{"build":"next build","start":"next start"}}`,
 				"pnpm-lock.yaml": "",
 			},
 			want: Result{Framework: Next, Port: 3000, PackageManager: "pnpm", BuildScript: "next build", StartScript: "next start"},
@@ -76,14 +76,14 @@ func TestDetect(t *testing.T) {
 			want: Result{Framework: PythonWeb, Port: 8000, ServerKind: ServerWSGI},
 		},
 		{
-			name:    "plain html site",
-			files:   map[string]string{"index.html": "<html><body>hi</body></html>", "style.css": ""},
-			want:    Result{Framework: Static, Port: 80},
+			name:  "plain html site",
+			files: map[string]string{"index.html": "<html><body>hi</body></html>", "style.css": ""},
+			want:  Result{Framework: Static, Port: 80},
 		},
 		{
-			name:    "html site with a dependency-less package.json falls back to static",
-			files:   map[string]string{"index.html": "<html></html>", "package.json": "{}"},
-			want:    Result{Framework: Static, Port: 80},
+			name:  "html site with a dependency-less package.json falls back to static",
+			files: map[string]string{"index.html": "<html></html>", "package.json": "{}"},
+			want:  Result{Framework: Static, Port: 80},
 		},
 		{
 			name:    "empty project",

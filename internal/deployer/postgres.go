@@ -22,13 +22,13 @@ import (
 
 // PostgresProvisioner creates one database and login per project on the shared Postgres.
 type PostgresProvisioner struct {
-	host     string
-	port     string
+	host      string
+	port      string
 	adminUser string
-	password string
-	adminDB  string
-	kube     *Kube
-	store    *store.Store
+	password  string
+	adminDB   string
+	kube      *Kube
+	store     *store.Store
 }
 
 func NewPostgresProvisioner(host, port, adminUser, password, adminDB string, kube *Kube, st *store.Store) *PostgresProvisioner {

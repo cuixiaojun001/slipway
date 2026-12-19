@@ -139,10 +139,10 @@ func nodeDockerfile(fsys fs.FS, r detect.Result) string {
 	}
 	return render(append(lines,
 		"ENV NODE_ENV=production PORT=3000 HOSTNAME=0.0.0.0",
-		"RUN chown -R " + user + " /app",
-		"USER " + user,
+		"RUN chown -R "+user+" /app",
+		"USER "+user,
 		"EXPOSE 3000",
-		"CMD " + start,
+		"CMD "+start,
 	))
 }
 

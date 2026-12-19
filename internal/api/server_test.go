@@ -505,6 +505,99 @@ func TestGitHubWebhook(t *testing.T) {
 	t.Fatalf("expected a second running deployment after the push, got %+v", ds)
 }
 
+func githubUseBase(base string) func() {
+	prev := github.APIBase
+	github.APIBase = base
+	return func() { github.APIBase = prev }
+}
+
+func TestGitHubOneClickSetup(t *testing.T) {
+	h := newHarness(t, &fakeDeployer{image: "img"})
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pemKey := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+	h.srv.exchangeCode = func(ctx context.Context, code string) (*github.Credentials, error) {
+		if code != "good-code" {
+			return nil, errors.New("bad code")
+		}
+		return &github.Credentials{ID: "42", Slug: "slipway-test", PrivateKey: pemKey}, nil
+	}
+	// The SetWebhookSecret call after setup goes to github.com; point the app at a stub.
+	calls := 0
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		switch {
+		case r.URL.Path == "/app" && r.Method == http.MethodPatch:
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["webhook_secret"] == nil {
+				t.Errorf("PATCH /app must carry the webhook secret")
+			}
+			_, _ = w.Write([]byte(`{}`))
+		case r.URL.Path == "/app/installations":
+			_, _ = w.Write([]byte(`[{"id":7,"account":{"login":"octo"}}]`))
+		case r.URL.Path == "/app/installations/7/access_tokens":
+			_, _ = w.Write([]byte(`{"token":"ghs_stub","expires_at":"` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339) + `"}`))
+		case r.URL.Path == "/installation/repositories":
+			_, _ = w.Write([]byte(`{"repositories":[{"full_name":"octo/app","private":true,"default_branch":"main"}]}`))
+		default:
+			t.Errorf("unexpected GitHub stub call %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer stub.Close()
+	h.srv.SetGitHub(github.New("", nil, "whsec", ""))
+	// Route the newly created app's API calls to the stub for the duration of the callback.
+	defer githubUseBase(stub.URL)()
+
+	rec := h.do("POST", "/github/setup/start", `{"name":"slipway-test"}`, true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("start: %d %s", rec.Code, rec.Body)
+	}
+	var start struct {
+		PostUrl  string         `json:"postUrl"`
+		State    string         `json:"state"`
+		Manifest map[string]any `json:"manifest"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &start); err != nil {
+		t.Fatal(err)
+	}
+	if start.PostUrl != "https://github.com/settings/apps/new" || start.State == "" || start.Manifest["default_events"].([]any)[0] != "push" {
+		t.Fatalf("start = %+v", start)
+	}
+
+	// A forged or expired state is rejected.
+	if rec := h.do("GET", "/github/setup/callback?state=bogus&code=good-code", "", false); rec.Code != http.StatusFound || !strings.Contains(rec.Header().Get("Location"), "error=invalid-state") {
+		t.Fatalf("bogus state: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	// The real round trip stores the credentials and lands on the dashboard.
+	rec = h.do("GET", "/github/setup/callback?state="+start.State+"&code=good-code", "", false)
+	if rec.Code != http.StatusFound || !strings.Contains(rec.Header().Get("Location"), "connected=1") {
+		t.Fatalf("callback: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	if !h.srv.githubApp().Configured() || h.srv.githubApp().ID != "42" {
+		t.Fatalf("app should be configured from the store, got %+v", h.srv.githubApp())
+	}
+	if h.srv.githubApp().WebhookSecret == "" {
+		t.Fatal("webhook secret must be generated and stored")
+	}
+	// The dashboard status now reports the app and lists installations from the stub.
+	if rec := h.do("GET", "/github/status", "", true); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"configured":true`) || !strings.Contains(rec.Body.String(), `"appName":"slipway-test"`) {
+		t.Fatalf("status after setup: %d %s", rec.Code, rec.Body)
+	}
+	if calls == 0 {
+		t.Fatal("expected API calls against GitHub after setup")
+	}
+	if rec := h.do("DELETE", "/github/setup", "", true); rec.Code != http.StatusNoContent {
+		t.Fatalf("disconnect: %d", rec.Code)
+	}
+	if h.srv.githubApp().Configured() {
+		t.Fatal("app should be forgotten after disconnect")
+	}
+}
+
 func TestDatabaseNotConfigured(t *testing.T) {
 	h := newHarness(t, &fakeDeployer{image: "img"})
 	h.createProject("my-app")

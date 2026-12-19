@@ -56,7 +56,9 @@ type Server struct {
 	github   *github.App
 
 	// cloneRepo is swappable so tests never touch the network.
-	cloneRepo func(ctx context.Context, url, branch, dest string) error
+	cloneRepo    func(ctx context.Context, url, branch, dest string) error
+	exchangeCode func(ctx context.Context, code string) (*github.Credentials, error)
+	setupStates  sync.Map // one-time state values for the GitHub App setup redirect
 
 	mu       sync.Mutex
 	logs     map[int64]*LogBuffer
@@ -94,6 +96,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /projects/{name}/deployments", s.auth(s.handleListDeployments))
 	mux.HandleFunc("GET /deployments", s.auth(s.handleRecentDeployments))
 	mux.HandleFunc("GET /github/status", s.auth(s.handleGitHubStatus))
+	mux.HandleFunc("POST /github/setup/start", s.auth(s.handleGitHubSetupStart))
+	mux.HandleFunc("GET /github/setup/callback", s.handleGitHubSetupCallback)
+	mux.HandleFunc("DELETE /github/setup", s.auth(s.handleGitHubDisconnect))
 	mux.HandleFunc("POST /projects/{name}/repo", s.auth(s.handleLinkRepo))
 	mux.HandleFunc("DELETE /projects/{name}/repo", s.auth(s.handleUnlinkRepo))
 	mux.HandleFunc("POST /webhooks/github", s.handleGitHubWebhook)

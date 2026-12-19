@@ -392,6 +392,27 @@ func (s *Store) SetEnvBinding(ctx context.Context, projectID int64, key, source,
 	return err
 }
 
+// GetSetting returns "" when the key is unset.
+func (s *Store) GetSetting(ctx context.Context, key string) (string, error) {
+	var value string
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, key).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return value, err
+}
+
+func (s *Store) SetSetting(ctx context.Context, key, value string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO settings (key, value) VALUES (?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, value)
+	return err
+}
+
+func (s *Store) DeleteSettings(ctx context.Context, prefix string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM settings WHERE key LIKE ?`, prefix+"%")
+	return err
+}
+
 func (s *Store) DeleteEnvBinding(ctx context.Context, projectID int64, key string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM env_bindings WHERE project_id = ? AND key = ?`, projectID, key)
 	return err

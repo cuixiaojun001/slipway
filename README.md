@@ -17,7 +17,7 @@ AI coding tools let anyone produce working code, but "it works on my machine" is
 - **AI agents**: `slipway mcp` exposes the same powers as [Model Context Protocol](https://modelcontextprotocol) tools, so Claude Code or Cursor can ship for you.
 - **Frameworks**: Next.js, Vite, Node, FastAPI, Flask, Streamlit and plain HTML sites are detected automatically; a `Dockerfile` in the project always wins.
 - **Data**: one command creates a Postgres database per project and injects `DATABASE_URL`.
-- **GitHub integration**: configure a GitHub App to deploy your own (including private) repositories from the dashboard and to redeploy on every push.
+- **GitHub integration**: create a GitHub App in one click from the dashboard, then deploy your own (including private) repositories and redeploy on every push.
 - **HTTPS**: pass an email to the installer and every app gets a Let's Encrypt certificate.
 
 ## How it works

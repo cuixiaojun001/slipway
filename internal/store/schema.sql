@@ -43,3 +43,8 @@ CREATE TABLE IF NOT EXISTS env_bindings (
     value       TEXT NOT NULL,
     PRIMARY KEY (project_id, key)
 );
+
+CREATE TABLE IF NOT EXISTS settings (
+    key    TEXT PRIMARY KEY,
+    value  TEXT NOT NULL
+);

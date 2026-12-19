@@ -66,6 +66,7 @@ export type Project = {
 
 export type GitHubStatus = {
   configured: boolean;
+  appName?: string;
   installUrl?: string;
   webhookUrl?: string;
   installations: { id: number; account: string; repositories: { fullName: string; private: boolean; defaultBranch: string }[] }[];
@@ -106,6 +107,9 @@ export const api = {
   deployRepo: (name: string, gitUrl: string, branch = "") =>
     request<Deployment>("POST", `/projects/${name}/deploy`, { gitUrl, branch }),
   githubStatus: () => request<GitHubStatus>("GET", "/github/status"),
+  githubSetupStart: (name = "") =>
+    request<{ postUrl: string; state: string; manifest: Record<string, unknown> }>("POST", "/github/setup/start", { name }),
+  githubDisconnect: () => request<void>("DELETE", "/github/setup"),
   linkRepo: (name: string, repo: string, branch: string, autoDeploy: boolean, deploy = true) =>
     request<Deployment | { linked: string }>("POST", `/projects/${name}/repo`, { repo, branch, autoDeploy, deploy }),
   unlinkRepo: (name: string) => request<void>("DELETE", `/projects/${name}/repo`),

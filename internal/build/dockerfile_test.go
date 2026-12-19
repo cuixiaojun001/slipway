@@ -44,8 +44,8 @@ func forbidLines(t *testing.T, df string, prefix string) {
 
 func TestNodeDockerfileWithScripts(t *testing.T) {
 	fsys := fsWith(map[string]string{
-		"package.json":    `{"scripts":{"build":"next build","start":"next start"}}`,
-		"pnpm-lock.yaml":  "",
+		"package.json":     `{"scripts":{"build":"next build","start":"next start"}}`,
+		"pnpm-lock.yaml":   "",
 		"src/app/page.tsx": "",
 	})
 	df, err := Dockerfile(fsys, detect.Result{Framework: detect.Next, Port: 3000, PackageManager: "pnpm", BuildScript: "build", StartScript: "start"})

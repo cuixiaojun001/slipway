@@ -5,6 +5,9 @@ import { AppShell, Crumb, ErrorNote, Icon, usePolling } from "../components/ui";
 export function GitHubSettings() {
   const status = usePolling(() => api.githubStatus(), [], 30000);
   const s = status.data;
+  const params = new URLSearchParams(window.location.search);
+  const [notice, setNotice] = useState<string | null>(params.get("connected") ? "GitHub App connected. Pick the repositories it may deploy below." : null);
+  const [error, setError] = useState<string | null>(params.get("error") ? `GitHub setup failed: ${params.get("error")}` : null);
 
   return (
     <AppShell breadcrumb={<Crumb items={[{ label: "GitHub" }]} />}>
@@ -14,16 +17,21 @@ export function GitHubSettings() {
           <p className="muted">Connect a GitHub App to deploy private repositories and to redeploy on every push.</p>
         </div>
         {s?.configured && s.installUrl && (
-          <a className="btn btn-primary" href={s.installUrl} target="_blank" rel="noreferrer"><Icon.github size={14} /> Install on more repositories</a>
+          <div className="head-actions">
+            <a className="btn btn-primary" href={s.installUrl} target="_blank" rel="noreferrer"><Icon.github size={14} /> Install on more repositories</a>
+            <button className="btn btn-ghost" onClick={async () => { if (!confirm("Forget the connected GitHub App? Linked repositories stop deploying on push.")) return; await api.githubDisconnect(); window.location.href = "/settings/github"; }}>Disconnect</button>
+          </div>
         )}
       </div>
       <ErrorNote error={status.error} />
+      {notice && <div className="alert alert-info">{notice}</div>}
+      {error && <div className="alert alert-error">{error}</div>}
 
       {!s && <p className="muted">Checking configuration…</p>}
 
       {s && !s.configured && (
         <div className="stack">
-          <SetupGuide />
+          <CreateAppCard />
         </div>
       )}
 
@@ -32,7 +40,7 @@ export function GitHubSettings() {
           <div className="card">
             <div className="card-head">
               <div>
-                <h3>App connected</h3>
+                <h3>{s.appName ? `${s.appName} connected` : "App connected"}</h3>
                 <p className="muted">Pushes to linked repositories with deploy-on-push redeploy automatically.</p>
               </div>
             </div>
@@ -78,39 +86,49 @@ export function GitHubSettings() {
   );
 }
 
-function SetupGuide() {
-  const [slug, setSlug] = useState("your-app-slug");
+// CreateAppCard posts a prefilled manifest to GitHub; the user only confirms there.
+function CreateAppCard() {
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function start() {
+    setBusy(true);
+    setError(null);
+    try {
+      const out = await api.githubSetupStart(name.trim());
+      const form = document.createElement("form");
+      form.method = "POST";
+      form.action = out.postUrl;
+      const field = document.createElement("input");
+      field.type = "hidden";
+      field.name = "manifest";
+      field.value = JSON.stringify(out.manifest);
+      form.appendChild(field);
+      document.body.appendChild(form);
+      form.submit();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setBusy(false);
+    }
+  }
+
   return (
     <div className="card">
       <div className="card-head">
         <div>
-          <h3>Set up a GitHub App (about five minutes)</h3>
-          <p className="muted">Slipway authenticates as this app, so you never paste personal access tokens.</p>
+          <h3>Connect GitHub in one click</h3>
+          <p className="muted">Slipway prepares a GitHub App with exactly the permissions it needs (read repository contents, push events) and the webhook pointing at this server. You confirm on GitHub, pick repositories, done. No copying of keys or IDs.</p>
         </div>
       </div>
       <div className="card-body">
-        <ol className="steps">
-          <li>
-            Open <a className="link" href="https://github.com/settings/apps/new" target="_blank" rel="noreferrer">github.com/settings/apps/new</a> and create an app:
-            <ul>
-              <li><strong>GitHub App name</strong>: anything unique, e.g. <span className="mono">slipway-yourname</span></li>
-              <li><strong>Homepage URL</strong>: your dashboard address</li>
-              <li><strong>Webhook URL</strong>: <span className="mono">https://api.&lt;your-domain&gt;/webhooks/github</span>, content type <span className="mono">application/json</span>, and set a webhook secret</li>
-              <li><strong>Permissions</strong> → Repository: <span className="mono">Contents: Read-only</span> (Metadata is mandatory and preselected)</li>
-              <li><strong>Subscribe to events</strong>: <span className="mono">Push</span></li>
-              <li><strong>Where can this app be installed</strong>: “Only on this account” is fine</li>
-            </ul>
-          </li>
-          <li>After creating it, note the <strong>App ID</strong> and generate a <strong>private key</strong> (a <span className="mono">.pem</span> file).</li>
-          <li>
-            Re-run the installer with the app details:
-            <pre className="code">{`sudo bash install.sh --github-app-id 123456 \\
-  --github-app-key ~/slipway.2026-01-01.private-key.pem \\
-  --github-app-slug ${slug} \\
-  --github-webhook-secret "your-webhook-secret"`}</pre>
-          </li>
-          <li>Open <span className="mono">https://github.com/apps/{slug}/installations/new</span> and select the repositories Slipway may deploy.</li>
-        </ol>
+        <label className="field">
+          <span>App name <span className="muted">(must be unique on GitHub; editable on the next page)</span></span>
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="slipway-yourname" />
+        </label>
+        {error && <div className="alert alert-error">{error}</div>}
+        <button className="btn btn-primary" onClick={start} disabled={busy}><Icon.github size={14} /> {busy ? "Preparing…" : "Create GitHub App"}</button>
+        <p className="muted" style={{ marginTop: 14 }}>The app is yours: it belongs to your GitHub account and only this server uses it. <a className="link" href="https://docs.github.com/apps/sharing-github-apps/registering-a-github-app/registering-a-github-app-via-a-manifest" target="_blank" rel="noreferrer">How this works ↗</a></p>
       </div>
     </div>
   );

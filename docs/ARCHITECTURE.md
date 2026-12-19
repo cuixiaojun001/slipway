@@ -196,6 +196,8 @@ sequenceDiagram
   S->>S: 校验 HMAC 签名 → 找到关联了该仓库且开启自动部署的项目 → 自动部署
 ```
 
+创建这个 App 不需要手填十几项：面板 GitHub 页的 **Create GitHub App** 按钮会把一份预填好的清单（名称、权限、事件、Webhook 地址）提交到 GitHub，你只需在 GitHub 上点"Create"；GitHub 随即把 App ID 和私钥回传给 server 保存（存进数据库的 settings 表，立即生效，不用重启），并顺手通过 API 设置 webhook 密钥。
+
 几个设计点：
 
 - **用 GitHub App 而不是个人令牌**：令牌是账号级别的长期凭据；App 的权限可以精确到仓库，且访问令牌短期有效、自动轮换。

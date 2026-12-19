@@ -3,12 +3,12 @@ package github
 import (
 	"context"
 	"crypto"
-	"encoding/base64"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"

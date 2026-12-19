@@ -18,12 +18,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
-const apiBase = "https://api.github.com"
+// APIBase is the GitHub API root; tests point it at a stub server.
+var APIBase = "https://api.github.com"
 
 type App struct {
 	ID            string
@@ -56,7 +58,7 @@ type Repo struct {
 }
 
 func New(id string, privateKey []byte, webhookSecret, slug string) *App {
-	return &App{ID: id, PrivateKey: privateKey, WebhookSecret: webhookSecret, Slug: slug, baseURL: apiBase, http: &http.Client{Timeout: 30 * time.Second}, tokens: map[int64]cachedToken{}}
+	return &App{ID: id, PrivateKey: privateKey, WebhookSecret: webhookSecret, Slug: slug, baseURL: APIBase, http: &http.Client{Timeout: 30 * time.Second}, tokens: map[int64]cachedToken{}}
 }
 
 func (a *App) Configured() bool { return a != nil && a.ID != "" && len(a.PrivateKey) > 0 }
@@ -274,4 +276,84 @@ func VerifyWebhook(secret []byte, signature string, body []byte) bool {
 	mac := hmac.New(sha256.New, secret)
 	mac.Write(body)
 	return hmac.Equal(mac.Sum(nil), sig)
+}
+
+// Manifest is the prefilled form GitHub accepts at https://github.com/settings/apps/new.
+func Manifest(name, homeURL, webhookURL, redirectURL string) map[string]any {
+	return map[string]any{
+		"name":                name,
+		"description":         "Deploy repositories with Slipway, a self-hosted platform for AI-coded apps.",
+		"url":                 homeURL,
+		"hook_attributes":     map[string]any{"url": webhookURL, "active": true},
+		"redirect_url":        redirectURL,
+		"public":              false,
+		"default_events":      []string{"push"},
+		"default_permissions": map[string]string{"contents": "read"},
+	}
+}
+
+// Credentials are everything a server needs to act as a GitHub App.
+type Credentials struct {
+	ID            string
+	Slug          string
+	PrivateKey    []byte
+	WebhookSecret string
+}
+
+// ExchangeManifestCode trades the one-time code GitHub appended to redirect_url for
+// the freshly created app's credentials, including its private key.
+func ExchangeManifestCode(ctx context.Context, code string) (*Credentials, error) {
+	return exchangeAt(ctx, APIBase, code)
+}
+
+func exchangeAt(ctx context.Context, base, code string) (*Credentials, error) {
+	var out struct {
+		ID   int64  `json:"id"`
+		Slug string `json:"slug"`
+		Pem  string `json:"pem"`
+	}
+	if err := postJSON(ctx, base+"/app-manifests/"+code+"/conversions", nil, &out); err != nil {
+		return nil, err
+	}
+	if out.ID == 0 || out.Pem == "" {
+		return nil, errors.New("github: manifest exchange returned no app")
+	}
+	return &Credentials{ID: strconv.FormatInt(out.ID, 10), Slug: out.Slug, PrivateKey: []byte(out.Pem)}, nil
+}
+
+// SetWebhookSecret stores the shared secret GitHub uses to sign webhook deliveries.
+// The manifest flow cannot carry it, so it is applied right after the app exists.
+func (a *App) SetWebhookSecret(ctx context.Context, webhookURL string) error {
+	jwt, err := a.JWT(time.Now())
+	if err != nil {
+		return err
+	}
+	return a.do(ctx, http.MethodPatch, "/app", jwt, map[string]any{
+		"hook_attributes": map[string]any{"url": webhookURL, "active": true},
+		"webhook_secret":  a.WebhookSecret,
+	}, nil)
+}
+
+func postJSON(ctx context.Context, url string, in, out any) error {
+	var body io.Reader
+	if in != nil {
+		b, _ := json.Marshal(in)
+		body = strings.NewReader(string(b))
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, body)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("github manifest exchange: %d %s", resp.StatusCode, strings.TrimSpace(string(data)))
+	}
+	return json.Unmarshal(data, out)
 }
