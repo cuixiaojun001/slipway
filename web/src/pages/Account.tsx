@@ -12,7 +12,13 @@ export function AccountLogin({ status }: { status: AuthStatus }) {
         <p className="muted">Sign in with your Slipway account.</p>
         <div className="card login-card">
           {error && <div className="alert alert-error"><Icon.alert size={16} /><span>Sign-in failed: {error.replace(/\+/g, " ")}</span></div>}
-          <a className="btn btn-primary btn-block" href="/auth/login"><Icon.key size={14} /> Sign in</a>
+          {status.githubLogin && (
+            <>
+              <a className="btn btn-primary btn-block" href="/auth/login?connector=github"><Icon.github size={14} /> Continue with GitHub</a>
+              <div className="divider"><span>or</span></div>
+            </>
+          )}
+          <a className={`btn ${status.githubLogin ? "" : "btn-primary"} btn-block`} href={status.githubLogin ? "/auth/login?connector=local" : "/auth/login"}><Icon.key size={14} /> Sign in with email</a>
         </div>
       </div>
       <div className="login-aside">
@@ -159,6 +165,7 @@ export function Tokens({ email }: { email: string }) {
 
 export function Team({ me }: { me: string }) {
   const users = usePolling(() => api.users(), [], 10000);
+  const github = usePolling(() => api.githubSource(), [], 30000);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [role, setRole] = useState("member");
@@ -211,6 +218,7 @@ export function Team({ me }: { me: string }) {
           </table>
         </div>
       </div>
+      <GitHubSignIn source={github.data ?? undefined} onChanged={() => github.reload()} />
       <div className="card section">
         <div className="card-head"><div><h3>Invite a member</h3><p className="muted">They sign in to the dashboard with this email and password. Share the password privately.</p></div></div>
         <div className="card-body">
@@ -226,9 +234,66 @@ export function Team({ me }: { me: string }) {
   );
 }
 
+function GitHubSignIn({ source, onChanged }: { source?: import("../api").GitHubSource; onChanged: () => void }) {
+  const [clientId, setClientId] = useState("");
+  const [secret, setSecret] = useState("");
+  const [org, setOrg] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  if (!source?.available) return null;
+
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await api.setGitHubSource(clientId.trim(), secret.trim(), org.trim());
+      setNotice("GitHub sign-in saved. Dex restarts; the login page offers GitHub within a few seconds.");
+      setSecret("");
+      onChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="card section">
+      <div className="card-head">
+        <div>
+          <h3>GitHub sign-in</h3>
+          <p className="muted">
+            {source.configured
+              ? `Configured${source.org ? ` for the ${source.org} organization` : " for any GitHub account"} (client ${source.clientId}). Members sign in with GitHub; new sign-ups join as members.`
+              : "Let people sign in with their GitHub account instead of a password."}
+          </p>
+        </div>
+        {source.configured && <button className="btn btn-ghost btn-sm" onClick={async () => { await api.removeGitHubSource(); onChanged(); }}><Icon.trash size={13} /> Remove</button>}
+      </div>
+      <div className="card-body">
+        <ol className="steps">
+          <li>Create an OAuth App at <a className="link" href="https://github.com/settings/developers" target="_blank" rel="noreferrer">github.com/settings/developers</a> with authorization callback URL <span className="mono">{source.redirectUri || "<dex address>/callback"}</span>.</li>
+          <li>Paste its Client ID and Client Secret below. Set an organization to restrict sign-in to its members.</li>
+        </ol>
+        {notice && <div className="alert alert-info">{notice}</div>}
+        {error && <div className="alert alert-error"><Icon.alert size={16} /><span>{error}</span></div>}
+        <form className="inline-form" onSubmit={save}>
+          <input className="mono" value={clientId} onChange={(e) => setClientId(e.target.value)} placeholder="Client ID" required />
+          <input className="mono" type="password" value={secret} onChange={(e) => setSecret(e.target.value)} placeholder="Client secret" required />
+          <input value={org} onChange={(e) => setOrg(e.target.value)} placeholder="GitHub organization (optional)" />
+          <button className="btn btn-primary" disabled={busy}>{busy ? "Saving…" : "Save"}</button>
+        </form>
+      </div>
+    </div>
+  );
+}
+
 export function useAuth() {
   const [status, setStatus] = useState<AuthStatus | null>(null);
-  useEffect(() => { api.authStatus().then(setStatus).catch(() => setStatus({ login: false, needsSetup: false, user: null })); }, []);
+  useEffect(() => { api.authStatus().then(setStatus).catch(() => setStatus({ login: false, needsSetup: false, githubLogin: false, user: null })); }, []);
   return status;
 }
 

@@ -96,6 +96,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /projects/{name}/deploy", s.auth(s.handleDeploy))
 	mux.HandleFunc("POST /projects/{name}/db", s.auth(s.handleCreateDB))
 	mux.HandleFunc("POST /projects/{name}/rollback", s.auth(s.handleRollback))
+	mux.HandleFunc("GET /projects/{name}/members", s.auth(s.handleListMembers))
+	mux.HandleFunc("POST /projects/{name}/members", s.auth(s.handleAddMember))
+	mux.HandleFunc("PATCH /projects/{name}/members/{email}", s.auth(s.handleUpdateMember))
+	mux.HandleFunc("DELETE /projects/{name}/members/{email}", s.auth(s.handleRemoveMember))
 	mux.HandleFunc("DELETE /projects/{name}", s.auth(s.handleDeleteProject))
 	mux.HandleFunc("GET /projects/{name}/env", s.auth(s.handleListEnv))
 	mux.HandleFunc("PUT /projects/{name}/env/{key}", s.auth(s.handleSetEnv))
@@ -109,6 +113,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /auth/device/start", s.handleDeviceStart)
 	mux.HandleFunc("POST /auth/device/token", s.handleDeviceToken)
 	mux.HandleFunc("GET /deployments", s.auth(s.handleRecentDeployments))
+	mux.HandleFunc("GET /auth/sources/github", s.auth(s.requireAdmin(s.handleGitHubSource)))
+	mux.HandleFunc("PUT /auth/sources/github", s.auth(s.requireAdmin(s.handleSetGitHubSource)))
+	mux.HandleFunc("DELETE /auth/sources/github", s.auth(s.requireAdmin(s.handleRemoveGitHubSource)))
 	mux.HandleFunc("GET /users", s.auth(s.requireAdmin(s.handleListUsers)))
 	mux.HandleFunc("POST /users", s.auth(s.requireAdmin(s.handleCreateUser)))
 	mux.HandleFunc("PATCH /users/{email}", s.auth(s.requireAdmin(s.handleUpdateUserRole)))
@@ -186,6 +193,7 @@ type projectView struct {
 	Repo       string `json:"repo,omitempty"`
 	Branch     string `json:"branch,omitempty"`
 	AutoDeploy bool   `json:"autoDeploy"`
+	Role       string `json:"role"`
 }
 
 func (s *Server) hostFor(p *store.Project) string { return p.Name + "." + s.cfg.BaseDomain }
@@ -197,6 +205,18 @@ func (s *Server) urlFor(p *store.Project) string {
 	}
 	return scheme + "://" + s.hostFor(p)
 }
+
+// projectViewFor is projectView with the caller's role filled in.
+func (s *Server) projectViewFor(r *http.Request, p *store.Project) (projectView, error) {
+	v, err := s.projectView(r.Context(), p)
+	if err != nil {
+		return v, err
+	}
+	v.Role = s.projectRole(r, p)
+	return v, nil
+}
+
+func (s *Server) projectRoleFor(r *http.Request, p *store.Project) string { return s.projectRole(r, p) }
 
 func (s *Server) projectView(ctx context.Context, p *store.Project) (projectView, error) {
 	status := "empty"
@@ -241,9 +261,10 @@ func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "list projects: %v", err)
 		return
 	}
+	projects = s.visibleProjects(r, projects)
 	out := make([]projectView, 0, len(projects))
 	for i := range projects {
-		v, err := s.projectView(r.Context(), &projects[i])
+		v, err := s.projectViewFor(r, &projects[i])
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, "%v", err)
 			return
@@ -277,11 +298,14 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "create project: %v", err)
 		return
 	}
+	if id := s.identity(r); id != nil {
+		s.grantCreator(r.Context(), p, id.Email)
+	}
 	if err := s.store.UpsertDomain(r.Context(), p.ID, s.hostFor(p), false); err != nil {
 		writeErr(w, http.StatusInternalServerError, "record domain: %v", err)
 		return
 	}
-	v, err := s.projectView(r.Context(), p)
+	v, err := s.projectViewFor(r, p)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "%v", err)
 		return
@@ -294,7 +318,7 @@ func (s *Server) handleGetProject(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	v, err := s.projectView(r.Context(), p)
+	v, err := s.projectViewFor(r, p)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "%v", err)
 		return
@@ -302,14 +326,23 @@ func (s *Server) handleGetProject(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, v)
 }
 
+// lookupProject resolves the project in the path and hides it from non-members.
 func (s *Server) lookupProject(w http.ResponseWriter, r *http.Request) (*store.Project, bool) {
+	return s.lookupProjectFor(w, r, ProjectRoleMember)
+}
+
+// lookupProjectFor additionally requires a minimum role.
+func (s *Server) lookupProjectFor(w http.ResponseWriter, r *http.Request, min string) (*store.Project, bool) {
 	p, err := s.store.GetProject(r.Context(), r.PathValue("name"))
-	if errors.Is(err, store.ErrNotFound) {
+	if errors.Is(err, store.ErrNotFound) || (err == nil && s.projectRole(r, p) == "") {
 		writeErr(w, http.StatusNotFound, "project %q not found", r.PathValue("name"))
 		return nil, false
 	}
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "%v", err)
+		return nil, false
+	}
+	if !s.requireProjectRole(w, r, p, min) {
 		return nil, false
 	}
 	return p, true
@@ -488,13 +521,19 @@ func (s *Server) handleRecentDeployments(w http.ResponseWriter, r *http.Request)
 	if v, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && v > 0 && v <= 50 {
 		limit = v
 	}
-	ds, err := s.store.ListRecentDeployments(r.Context(), limit)
+	ds, err := s.store.ListRecentDeployments(r.Context(), limit*4)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "%v", err)
 		return
 	}
 	out := make([]deploymentView, 0, len(ds))
 	for i := range ds {
+		if !s.canSeeProjectID(r, ds[i].ProjectID) {
+			continue
+		}
+		if len(out) == limit {
+			break
+		}
 		v := newDeploymentView(&ds[i].Deployment)
 		v.ProjectName = ds[i].ProjectName
 		out = append(out, v)
@@ -600,12 +639,12 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCreateDB(w http.ResponseWriter, r *http.Request) {
-	if s.db == nil {
-		writeErr(w, http.StatusNotImplemented, "database provisioning is not configured")
+	project, ok := s.lookupProjectFor(w, r, ProjectRoleAdmin)
+	if !ok {
 		return
 	}
-	project, ok := s.lookupProject(w, r)
-	if !ok {
+	if s.db == nil {
+		writeErr(w, http.StatusNotImplemented, "database provisioning is not configured")
 		return
 	}
 	svc, err := s.db.Provision(r.Context(), project)

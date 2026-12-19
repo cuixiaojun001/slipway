@@ -106,6 +106,14 @@ func New(ctx context.Context, cfg Config, st *store.Store) (*Provider, error) {
 
 func (p *Provider) Enabled() bool { return p != nil }
 
+// Issuer is the public OIDC issuer URL, used to derive Dex's callback address.
+func (p *Provider) Issuer() string {
+	if p == nil {
+		return ""
+	}
+	return strings.TrimRight(p.cfg.Issuer, "/")
+}
+
 // NewWithoutDiscovery builds a provider that skips issuer discovery. Tests use it, and
 // so does any deployment that only needs sessions and personal tokens.
 func NewWithoutDiscovery(cfg Config, st *store.Store) *Provider {
@@ -121,7 +129,10 @@ type LoginData struct {
 }
 
 // Login prepares an authorization-code request with PKCE.
-func (p *Provider) Login() (LoginData, error) {
+func (p *Provider) Login() (LoginData, error) { return p.LoginWith("") }
+
+// LoginWith starts sign-in through a specific Dex connector such as "github".
+func (p *Provider) LoginWith(connector string) (LoginData, error) {
 	verifier, err := randomToken(32)
 	if err != nil {
 		return LoginData{}, err
@@ -136,10 +147,15 @@ func (p *Provider) Login() (LoginData, error) {
 	if err != nil {
 		return LoginData{}, err
 	}
-	url := p.oauth.AuthCodeURL(state,
+	opts := []oauth2.AuthCodeOption{
 		oauth2.SetAuthURLParam("code_challenge", challenge),
 		oauth2.SetAuthURLParam("code_challenge_method", "S256"),
-		oidc.Nonce(nonce))
+		oidc.Nonce(nonce),
+	}
+	if connector != "" {
+		opts = append(opts, oauth2.SetAuthURLParam("connector_id", connector))
+	}
+	url := p.oauth.AuthCodeURL(state, opts...)
 	return LoginData{URL: url, State: state, Nonce: nonce, CodeVerifier: verifier}, nil
 }
 

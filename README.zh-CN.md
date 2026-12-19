@@ -17,7 +17,8 @@ AI 编程工具让任何人都能写出能跑的代码，但"在我电脑上能�
 - **AI agent**：`slipway mcp` 把同样的能力以 [Model Context Protocol](https://modelcontextprotocol) 工具的形式开放，Claude Code、Cursor 可以直接替你上线。
 - **框架识别**：Next.js、Vite、Node、FastAPI、Flask、Streamlit、Go、PHP、Rust 和纯 HTML 站点自动识别；项目里有 `Dockerfile` 则优先使用。
 - **数据**：一条命令为项目创建独立的 Postgres 数据库，并注入 `DATABASE_URL`。
-- **账号与团队**：内置 Dex 身份服务，首次打开面板创建管理员，之后邀请成员；管理员和成员两种角色。CLI 与 MCP 用设备码登录，脚本可以使用个人令牌。
+- **账号与团队**：内置 Dex 身份服务，首次打开面板创建管理员，之后邀请成员，也可以在面板里配置"使用 GitHub 登录"（可限制到某个组织）。CLI 与 MCP 用设备码登录，脚本可以使用个人令牌。
+- **按项目授权**：新项目默认只有创建者和站点管理员可见；在项目的 Access 页添加成员并分配管理员/成员角色。
 - **GitHub 集成**：面板上一键创建 GitHub App，然后选择自己的仓库（含私有仓库）部署，并开启"推送时自动部署"（需要一个带域名的 https 服务器）。
 - **HTTPS**：安装时提供邮箱，每个应用自动获得 Let's Encrypt 证书。
 
@@ -46,7 +47,7 @@ curl -fsSL https://raw.githubusercontent.com/cuixiaojun001/slipway/main/install/
   ... | sudo bash -s -- --mirror https://docker.1ms.run
 ```
 
-安装脚本会打印面板地址（`http://slipway.<host>`）和 API 地址。首次打开面板时创建第一个管理员账号，然后在 **Add Project** 里拖入 zip 或填写公开 Git 仓库地址即可。命令行用浏览器授权的方式登录（会打开面板让你输入一个验证码）：
+安装脚本会打印面板地址（`http://slipway.<host>`）和 API 地址。首次打开面板时创建第一个管理员账号（之后可在 Team 页开启 GitHub 登录），然后在 **Add Project** 里拖入 zip 或填写公开 Git 仓库地址即可。命令行用浏览器授权的方式登录（会打开面板让你输入一个验证码）：
 
 ```bash
 slipway login http://api.<host>  # 打开面板输入验证码，完成登录

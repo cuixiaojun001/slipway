@@ -198,3 +198,79 @@ func newID() string {
 	}
 	return hex.EncodeToString(b)
 }
+
+// GitHubConnector is the Dex configuration for "Sign in with GitHub"; the secret is
+// never returned once stored.
+type GitHubConnector struct {
+	ClientID    string `json:"clientID"`
+	Org         string `json:"org"`
+	RedirectURI string `json:"redirectURI"`
+}
+
+// SetGitHubConnector installs (or replaces) the GitHub connector and restarts Dex.
+func (m *Manager) SetGitHubConnector(ctx context.Context, clientID, clientSecret, redirectURI, org string) error {
+	c, err := m.read(ctx)
+	if err != nil {
+		return err
+	}
+	kept := make([]any, 0)
+	if raw, ok := c["connectors"].([]any); ok {
+		for _, item := range raw {
+			if cl, ok := item.(map[string]any); ok && cl["type"] == "github" {
+				continue
+			}
+			kept = append(kept, item)
+		}
+	}
+	config := map[string]any{"clientID": clientID, "clientSecret": clientSecret, "redirectURI": redirectURI}
+	if org = strings.TrimSpace(org); org != "" {
+		config["orgs"] = []any{map[string]any{"name": org}}
+	}
+	c["connectors"] = append(kept, map[string]any{"type": "github", "id": "github", "name": "GitHub", "config": config})
+	return m.write(ctx, c)
+}
+
+// RemoveGitHubConnector takes the GitHub connector out; a missing connector is fine.
+func (m *Manager) RemoveGitHubConnector(ctx context.Context) error {
+	c, err := m.read(ctx)
+	if err != nil {
+		return err
+	}
+	kept := make([]any, 0)
+	if raw, ok := c["connectors"].([]any); ok {
+		for _, item := range raw {
+			if cl, ok := item.(map[string]any); ok && cl["type"] == "github" {
+				continue
+			}
+			kept = append(kept, item)
+		}
+	}
+	c["connectors"] = kept
+	return m.write(ctx, c)
+}
+
+// GitHubConnector reports the installed GitHub connector without its secret.
+func (m *Manager) GitHubConnector(ctx context.Context) (GitHubConnector, bool, error) {
+	c, err := m.read(ctx)
+	if err != nil {
+		return GitHubConnector{}, false, err
+	}
+	raw, _ := c["connectors"].([]any)
+	for _, item := range raw {
+		cl, ok := item.(map[string]any)
+		if !ok || cl["type"] != "github" {
+			continue
+		}
+		cfg, _ := cl["config"].(map[string]any)
+		out := GitHubConnector{}
+		out.ClientID, _ = cfg["clientID"].(string)
+		out.RedirectURI, _ = cfg["redirectURI"].(string)
+		if orgs, ok := cfg["orgs"].([]any); ok && len(orgs) > 0 {
+			if first, ok := orgs[0].(map[string]any); ok {
+				out.Org, _ = first["name"].(string)
+			}
+		}
+		return out, true, nil
+	}
+	return GitHubConnector{}, false, nil
+}

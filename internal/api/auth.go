@@ -13,6 +13,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/cuixiaojun001/slipway/internal/auth"
+	"github.com/cuixiaojun001/slipway/internal/dex"
 	"github.com/cuixiaojun001/slipway/internal/store"
 )
 
@@ -55,9 +56,12 @@ func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 
 // handleAuthStatus tells the dashboard which screen to show: setup, sign-in, or the app.
 func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
-	out := map[string]any{"login": s.authn.Enabled(), "needsSetup": false, "user": nil}
+	out := map[string]any{"login": s.authn.Enabled(), "needsSetup": false, "user": nil, "githubLogin": false}
 	if s.authn.Enabled() {
 		out["needsSetup"] = s.authn.NeedsSetup(r.Context())
+		if _, ok, _ := s.githubConnector(r.Context()); ok {
+			out["githubLogin"] = true
+		}
 		if id, ok := s.authn.Identity(r); ok {
 			out["user"] = map[string]any{"email": id.Email, "admin": id.Admin}
 		}
@@ -70,7 +74,12 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusFound)
 		return
 	}
-	data, err := s.authn.Login()
+	// "local" is Dex's password connector; picking it explicitly skips Dex's chooser page.
+	connector := r.URL.Query().Get("connector")
+	if connector != "github" && connector != "local" {
+		connector = ""
+	}
+	data, err := s.authn.LoginWith(connector)
 	if err != nil {
 		http.Redirect(w, r, "/login?error="+err.Error(), http.StatusFound)
 		return
@@ -376,4 +385,67 @@ func (s *Server) handleDeviceToken(w http.ResponseWriter, r *http.Request) {
 type dexUsers interface {
 	UpsertUser(ctx context.Context, email, bcryptHash string) error
 	DeleteUser(ctx context.Context, email string) error
+	SetGitHubConnector(ctx context.Context, clientID, clientSecret, redirectURI, org string) error
+	RemoveGitHubConnector(ctx context.Context) error
+	GitHubConnector(ctx context.Context) (dex.GitHubConnector, bool, error)
+}
+
+func (s *Server) githubConnector(ctx context.Context) (dex.GitHubConnector, bool, error) {
+	if s.users == nil {
+		return dex.GitHubConnector{}, false, nil
+	}
+	return s.users.GitHubConnector(ctx)
+}
+
+// handleGitHubSource reports the GitHub sign-in configuration to administrators.
+func (s *Server) handleGitHubSource(w http.ResponseWriter, r *http.Request) {
+	gc, ok, err := s.githubConnector(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, "identity provider: %v", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"configured":  ok,
+		"clientId":    gc.ClientID,
+		"org":         gc.Org,
+		"redirectUri": s.authn.Issuer() + "/callback",
+		"available":   s.users != nil,
+	})
+}
+
+// handleSetGitHubSource installs the GitHub connector. Restarting Dex takes a few
+// seconds; the login page starts offering GitHub once the connector answers.
+func (s *Server) handleSetGitHubSource(w http.ResponseWriter, r *http.Request) {
+	if s.users == nil {
+		writeErr(w, http.StatusNotImplemented, "this installation has no identity provider to configure")
+		return
+	}
+	var req struct {
+		ClientID     string `json:"clientId"`
+		ClientSecret string `json:"clientSecret"`
+		Org          string `json:"org"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "%v", err)
+		return
+	}
+	if strings.TrimSpace(req.ClientID) == "" || strings.TrimSpace(req.ClientSecret) == "" {
+		writeErr(w, http.StatusBadRequest, "clientId and clientSecret are required")
+		return
+	}
+	if err := s.users.SetGitHubConnector(r.Context(), req.ClientID, req.ClientSecret, s.authn.Issuer()+"/callback", req.Org); err != nil {
+		writeErr(w, http.StatusBadGateway, "identity provider: %v", err)
+		return
+	}
+	s.handleGitHubSource(w, r)
+}
+
+func (s *Server) handleRemoveGitHubSource(w http.ResponseWriter, r *http.Request) {
+	if s.users != nil {
+		if err := s.users.RemoveGitHubConnector(r.Context()); err != nil {
+			writeErr(w, http.StatusBadGateway, "identity provider: %v", err)
+			return
+		}
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

@@ -742,6 +742,74 @@ func TestPersonalTokensAndDeviceLogin(t *testing.T) {
 	}
 }
 
+func TestProjectMembership(t *testing.T) {
+	h := newAccountHarness(t, &fakeDeployer{image: "img"})
+	ctx := context.Background()
+	for _, e := range []string{"owner@example.com", "peer@example.com", "outsider@example.com"} {
+		if err := h.store.UpsertUser(ctx, e, store.RoleMember); err != nil {
+			t.Fatal(err)
+		}
+	}
+	owner := sessionCookie(t, h, "owner@example.com")
+	peer := sessionCookie(t, h, "peer@example.com")
+	outsider := sessionCookie(t, h, "outsider@example.com")
+
+	// The creator becomes the project's administrator.
+	if rec := doWithCookie(h, "POST", "/projects", `{"name":"private-app"}`, owner); rec.Code != http.StatusCreated || !strings.Contains(rec.Body.String(), `"role":"admin"`) {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body)
+	}
+	// Non-members cannot see or reach the project; site administrators can.
+	if rec := doWithCookie(h, "GET", "/projects/private-app", "", outsider); rec.Code != http.StatusNotFound {
+		t.Fatalf("outsider must get 404, got %d", rec.Code)
+	}
+	if rec := doWithCookie(h, "GET", "/projects", "", outsider); strings.Contains(rec.Body.String(), "private-app") {
+		t.Fatalf("outsider must not list the project: %s", rec.Body)
+	}
+	if rec := h.do("GET", "/projects/private-app", "", true); rec.Code != http.StatusOK {
+		t.Fatalf("site admin must see every project: %d", rec.Code)
+	}
+	// Only project administrators manage members, and only team members can be added.
+	if rec := doWithCookie(h, "POST", "/projects/private-app/members", `{"email":"peer@example.com"}`, peer); rec.Code != http.StatusNotFound {
+		t.Fatalf("non-member adding members: %d", rec.Code)
+	}
+	if rec := doWithCookie(h, "POST", "/projects/private-app/members", `{"email":"stranger@example.com"}`, owner); rec.Code != http.StatusNotFound {
+		t.Fatalf("adding a non-team email: %d", rec.Code)
+	}
+	if rec := doWithCookie(h, "POST", "/projects/private-app/members", `{"email":"peer@example.com","role":"member"}`, owner); rec.Code != http.StatusCreated {
+		t.Fatalf("owner adds peer: %d %s", rec.Code, rec.Body)
+	}
+	if rec := doWithCookie(h, "GET", "/projects/private-app", "", peer); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"role":"member"`) {
+		t.Fatalf("peer must now see the project as member: %d %s", rec.Code, rec.Body)
+	}
+	// Members can deploy but not change settings, members or delete the project.
+	if rec := doWithCookie(h, "PUT", "/projects/private-app/env/SECRET", `{"value":"x"}`, peer); rec.Code != http.StatusForbidden {
+		t.Fatalf("member setting env: %d", rec.Code)
+	}
+	if rec := doWithCookie(h, "POST", "/projects/private-app/db", "", peer); rec.Code != http.StatusForbidden {
+		t.Fatalf("member creating db: %d", rec.Code)
+	}
+	if rec := doWithCookie(h, "DELETE", "/projects/private-app?confirm=true", "", peer); rec.Code != http.StatusForbidden {
+		t.Fatalf("member deleting project: %d", rec.Code)
+	}
+	if rec := doWithCookie(h, "POST", "/projects/private-app/members", `{"email":"peer@example.com","role":"admin"}`, peer); rec.Code != http.StatusForbidden {
+		t.Fatalf("member promoting someone: %d", rec.Code)
+	}
+	// Members can deploy (tarball upload through the API).
+	if rec := doWithCookie(h, "POST", "/projects/private-app/deploy", "", peer); rec.Code != http.StatusBadRequest && rec.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("member deploy should be admitted and fail on the missing body, got %d", rec.Code)
+	}
+	// The owner promotes then removes the peer, who loses access again.
+	if rec := doWithCookie(h, "PATCH", "/projects/private-app/members/peer@example.com", `{"role":"admin"}`, owner); rec.Code != http.StatusNoContent {
+		t.Fatalf("promote: %d", rec.Code)
+	}
+	if rec := doWithCookie(h, "DELETE", "/projects/private-app/members/peer@example.com", "", owner); rec.Code != http.StatusNoContent {
+		t.Fatalf("remove: %d", rec.Code)
+	}
+	if rec := doWithCookie(h, "GET", "/projects/private-app", "", peer); rec.Code != http.StatusNotFound {
+		t.Fatalf("removed member must lose access: %d", rec.Code)
+	}
+}
+
 func TestDatabaseNotConfigured(t *testing.T) {
 	h := newHarness(t, &fakeDeployer{image: "img"})
 	h.createProject("my-app")

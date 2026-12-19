@@ -140,17 +140,20 @@ export function Sidebar() {
   );
 }
 
-export type Section = "overview" | "deployments" | "logs" | "git" | "env" | "database" | "danger";
+export type Section = "overview" | "deployments" | "logs" | "git" | "env" | "database" | "access" | "danger";
 
-export function ProjectNav({ active, onSelect, hasDeployments }: { active: Section; onSelect: (s: Section) => void; hasDeployments: boolean }) {
+export function ProjectNav({ active, onSelect, hasDeployments, isAdmin }: { active: Section; onSelect: (s: Section) => void; hasDeployments: boolean; isAdmin: boolean }) {
   const items: { id: Section; label: string; icon: ReactNode; disabled?: boolean }[] = [
     { id: "overview", label: "Overview", icon: <Icon.grid /> },
     { id: "deployments", label: "Deployments", icon: <Icon.list /> },
     { id: "logs", label: "Logs", icon: <Icon.terminal />, disabled: !hasDeployments },
     { id: "git", label: "Git Repository", icon: <Icon.github /> },
-    { id: "env", label: "Environment Variables", icon: <Icon.key /> },
-    { id: "database", label: "Database", icon: <Icon.database /> },
-    { id: "danger", label: "Danger Zone", icon: <Icon.trash /> },
+    ...(isAdmin ? [
+      { id: "env" as Section, label: "Environment Variables", icon: <Icon.key /> },
+      { id: "database" as Section, label: "Database", icon: <Icon.database /> },
+      { id: "access" as Section, label: "Access", icon: <Icon.users /> },
+      { id: "danger" as Section, label: "Danger Zone", icon: <Icon.trash /> },
+    ] : []),
   ];
   return (
     <nav className="project-nav">

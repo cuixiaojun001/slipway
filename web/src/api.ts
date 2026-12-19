@@ -20,7 +20,8 @@ export class ApiError extends Error {
 
 const API_BASE = import.meta.env.VITE_API_URL ?? "";
 
-export type AuthStatus = { login: boolean; needsSetup: boolean; user: { email: string; admin: boolean } | null };
+export type AuthStatus = { login: boolean; needsSetup: boolean; githubLogin: boolean; user: { email: string; admin: boolean } | null };
+export type GitHubSource = { configured: boolean; clientId: string; org: string; redirectUri: string; available: boolean };
 
 let authMode: "unknown" | "account" | "token" = "unknown";
 
@@ -67,6 +68,7 @@ export type Project = {
   repo?: string;
   branch?: string;
   autoDeploy: boolean;
+  role: "admin" | "member" | "";
 };
 
 export type GitHubStatus = {
@@ -114,6 +116,15 @@ export const api = {
   createToken: (name: string) => request<{ id: number; name: string; token: string }>("POST", "/tokens", { name }),
   deleteToken: (id: number) => request<void>("DELETE", `/tokens/${id}`),
 
+  githubSource: () => request<GitHubSource>("GET", "/auth/sources/github"),
+  setGitHubSource: (clientId: string, clientSecret: string, org: string) =>
+    request<GitHubSource>("PUT", "/auth/sources/github", { clientId, clientSecret, org }),
+  removeGitHubSource: () => request<void>("DELETE", "/auth/sources/github"),
+
+  members: (name: string) => request<{ email: string; role: string; createdAt: string }[]>("GET", `/projects/${name}/members`),
+  addMember: (name: string, email: string, role: string) => request<{ email: string; role: string }>("POST", `/projects/${name}/members`, { email, role }),
+  updateMember: (name: string, email: string, role: string) => request<void>("PATCH", `/projects/${name}/members/${encodeURIComponent(email)}`, { role }),
+  removeMember: (name: string, email: string) => request<void>("DELETE", `/projects/${name}/members/${encodeURIComponent(email)}`),
   users: () => request<{ email: string; role: string; createdAt: string }[]>("GET", "/users"),
   createUser: (email: string, password: string, role: string) => request<{ email: string; role: string }>("POST", "/users", { email, password, role }),
   updateUserRole: (email: string, role: string) => request<void>("PATCH", `/users/${encodeURIComponent(email)}`, { role }),

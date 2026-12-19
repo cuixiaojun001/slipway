@@ -65,7 +65,7 @@ func (s *Server) handleListEnv(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSetEnv(w http.ResponseWriter, r *http.Request) {
-	project, ok := s.lookupProject(w, r)
+	project, ok := s.lookupProjectFor(w, r, ProjectRoleAdmin)
 	if !ok {
 		return
 	}
@@ -89,7 +89,7 @@ func (s *Server) handleSetEnv(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteEnv(w http.ResponseWriter, r *http.Request) {
-	project, ok := s.lookupProject(w, r)
+	project, ok := s.lookupProjectFor(w, r, ProjectRoleAdmin)
 	if !ok {
 		return
 	}
@@ -214,7 +214,7 @@ func pickRollbackTarget(ds []store.Deployment, to int64) *store.Deployment {
 }
 
 func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
-	project, ok := s.lookupProject(w, r)
+	project, ok := s.lookupProjectFor(w, r, ProjectRoleAdmin)
 	if !ok {
 		return
 	}

@@ -199,6 +199,8 @@ sequenceDiagram
 
 - **账号存在 Dex 里**（密码以 bcrypt 哈希保存），**角色存在 Slipway 的数据库里**（管理员 / 成员）。面板上邀请成员，就是 server 去改 Dex 的配置并让它重新加载。
 - **首个账号是管理员**：安装后没有任何账号时，面板只显示"创建第一个账号"的页面。
+- **可以用 GitHub 登录**：在 Team 页填一个 GitHub OAuth App 的 Client ID/Secret（可选限定到某个组织），server 把它写进 Dex 的 connector 配置；登录页会出现"Continue with GitHub"。首次用 GitHub 登录的人自动成为成员。
+- **按项目授权**：每个项目有成员列表（`project_members` 表），角色为管理员/成员；站点管理员能看到所有项目。创建项目的人自动成为该项目的管理员；其他成员需要在项目的 Access 页被添加后才能看到它。管理员才能改环境变量、建数据库、管理成员和删除项目；成员可以部署、回滚、看日志。
 - **CLI 登录不用输密码**：`slipway login` 让 server 生成一个验证码，CLI 打印它并等待；你在已登录的面板里输入验证码，CLI 就拿到一个属于你的个人令牌。
 - **自动化**：安装脚本的 `--automation-token` 提供一个管理员级的静态令牌，供 CI 或脚本使用；也可以在面板为某个账号创建个人令牌。
 
@@ -244,6 +246,11 @@ erDiagram
   projects ||--o{ env_bindings : has
   users ||--o{ sessions : has
   users ||--o{ personal_tokens : has
+  projects ||--o{ project_members : has
+  project_members {
+    string email "团队成员"
+    string role "admin / member"
+  }
 
   projects {
     int id PK
@@ -391,7 +398,7 @@ kubectl -n prj-1 get application,deploy,svc,ingress # 某个项目在集群里�
 - **HTTPS 签发**需要真实域名，只验证了 cert-manager 的安装路径；
 - 面板只在 Chrome 里自动化验证过，Safari / Firefox 未测；
 - 单节点设计（registry 的 hostPort、SQLite 单文件），多节点需要改造；
-- 团队模型是"所有人看到所有项目"，没有按项目划分权限；成员来自内置 Dex，尚未对接 GitHub、LDAP 等外部账号源。
+- 外部账号源目前只做了 GitHub（Dex connector）；LDAP、企业 OIDC 等可以按同样方式往 Dex 配置里加 connector，但还没有面板表单。
 
 ## 12. 接下来可以做什么
 

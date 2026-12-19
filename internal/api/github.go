@@ -230,7 +230,7 @@ func (s *Server) handleGitHubStatus(w http.ResponseWriter, r *http.Request) {
 // handleLinkRepo links a GitHub repository to a project, stores the branch and
 // deploy-on-push preference, and starts a deployment from it right away.
 func (s *Server) handleLinkRepo(w http.ResponseWriter, r *http.Request) {
-	project, ok := s.lookupProject(w, r)
+	project, ok := s.lookupProjectFor(w, r, ProjectRoleAdmin)
 	if !ok {
 		return
 	}
@@ -269,7 +269,7 @@ func (s *Server) handleLinkRepo(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUnlinkRepo(w http.ResponseWriter, r *http.Request) {
-	project, ok := s.lookupProject(w, r)
+	project, ok := s.lookupProjectFor(w, r, ProjectRoleAdmin)
 	if !ok {
 		return
 	}

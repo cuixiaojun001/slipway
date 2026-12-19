@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -190,4 +192,70 @@ func (s *Store) DeviceCodeStatus(ctx context.Context, codeHash string) (string, 
 func (s *Store) DeleteDeviceCode(ctx context.Context, codeHash string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM device_codes WHERE code_hash = ?`, codeHash)
 	return err
+}
+
+type ProjectMember struct {
+	Email     string    `json:"email"`
+	Role      string    `json:"role"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+func (s *Store) AddProjectMember(ctx context.Context, projectID int64, email, role string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO project_members (project_id, email, role, created_at) VALUES (?, ?, ?, ?)
+		ON CONFLICT(project_id, email) DO UPDATE SET role = excluded.role`,
+		projectID, strings.ToLower(email), role, formatTime(time.Now()))
+	return err
+}
+
+func (s *Store) RemoveProjectMember(ctx context.Context, projectID int64, email string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM project_members WHERE project_id = ? AND email = ?`, projectID, strings.ToLower(email))
+	return err
+}
+
+func (s *Store) ListProjectMembers(ctx context.Context, projectID int64) ([]ProjectMember, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT email, role, created_at FROM project_members WHERE project_id = ? ORDER BY email`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ProjectMember
+	for rows.Next() {
+		var m ProjectMember
+		var created string
+		if err := rows.Scan(&m.Email, &m.Role, &created); err != nil {
+			return nil, err
+		}
+		m.CreatedAt = parseTime(created)
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// ProjectRole returns the caller's role in a project, or "" when they are not a member.
+func (s *Store) ProjectRole(ctx context.Context, projectID int64, email string) (string, error) {
+	var role string
+	err := s.db.QueryRowContext(ctx, `SELECT role FROM project_members WHERE project_id = ? AND email = ?`,
+		projectID, strings.ToLower(email)).Scan(&role)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return role, err
+}
+
+// AccessibleProjectIDs lists the projects a user belongs to.
+func (s *Store) AccessibleProjectIDs(ctx context.Context, email string) (map[int64]bool, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT project_id FROM project_members WHERE email = ?`, strings.ToLower(email))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]bool{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
 }

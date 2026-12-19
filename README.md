@@ -17,7 +17,8 @@ AI coding tools let anyone produce working code, but "it works on my machine" is
 - **AI agents**: `slipway mcp` exposes the same powers as [Model Context Protocol](https://modelcontextprotocol) tools, so Claude Code or Cursor can ship for you.
 - **Frameworks**: Next.js, Vite, Node, FastAPI, Flask, Streamlit, Go, PHP, Rust and plain HTML sites are detected automatically; a `Dockerfile` in the project always wins.
 - **Data**: one command creates a Postgres database per project and injects `DATABASE_URL`.
-- **Accounts and teams**: a bundled Dex identity provider; create the first administrator from the dashboard, invite teammates, admin and member roles. The CLI and MCP clients sign in with a device code; scripts can use personal tokens.
+- **Accounts and teams**: a bundled Dex identity provider; create the first administrator from the dashboard, invite teammates, or enable "Sign in with GitHub" (optionally restricted to an organization) from the Team page. The CLI and MCP clients sign in with a device code; scripts can use personal tokens.
+- **Per-project access**: new projects are visible to their creator and site administrators only; add members with admin or member roles on the project's Access page.
 - **GitHub integration**: create a GitHub App in one click from the dashboard, then deploy your own (including private) repositories and redeploy on every push (needs an https server address).
 - **HTTPS**: pass an email to the installer and every app gets a Let's Encrypt certificate.
 

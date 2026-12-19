@@ -65,7 +65,7 @@ export function ProjectPage({ name, initialDeployment }: { name: string; initial
       }
     >
       <div className="project-layout">
-        <ProjectNav active={section} onSelect={setSection} hasDeployments={ds.length > 0} />
+        <ProjectNav active={section} onSelect={setSection} hasDeployments={ds.length > 0} isAdmin={p?.role === "admin"} />
         <div className="project-content">
           {notice && <div className="alert alert-info">{notice}</div>}
           {actionError && <ErrorNote error={actionError} />}
@@ -109,8 +109,8 @@ export function ProjectPage({ name, initialDeployment }: { name: string; initial
           {section === "git" && p && (
             <GitSection project={p} onLinked={(d) => { setSelected(d.id); setSection("logs"); refresh(); }} onChanged={(msg) => { setNotice(msg); refresh(); }} onError={setActionError} />
           )}
-          {section === "env" && p && <EnvSettings project={p} onChanged={(msg) => { setNotice(msg); setActionError(null); }} onError={setActionError} />}
-          {section === "database" && p && (
+          {section === "env" && p && p.role === "admin" && <EnvSettings project={p} onChanged={(msg) => { setNotice(msg); setActionError(null); }} onError={setActionError} />}
+          {section === "database" && p && p.role === "admin" && (
             <Card title="Postgres database" description="A database dedicated to this project. DATABASE_URL is injected into the app on its next deployment."
               actions={!p.hasDatabase ? <button className="btn btn-primary" onClick={() => act(() => api.createDatabase(name), "Database created. Redeploy to connect.")}><Icon.database size={14} /> Create Database</button> : undefined}>
               {p.hasDatabase ? (
@@ -124,7 +124,10 @@ export function ProjectPage({ name, initialDeployment }: { name: string; initial
               )}
             </Card>
           )}
-          {section === "danger" && p && (
+          {section === "access" && p && p.role === "admin" && (
+            <AccessSettings project={p} onChanged={(msg) => { setNotice(msg); }} onError={setActionError} />
+          )}
+          {section === "danger" && p && p.role === "admin" && (
             <Card title="Delete project" description="Removes the deployment history, the running app and its database. This cannot be undone.">
               <DeleteForm project={p} onDeleted={() => navigate("/")} onError={setActionError} />
             </Card>
@@ -346,6 +349,53 @@ function GitSection({ project, onLinked, onChanged, onError }: { project: Projec
       <div className="inline-form">
         <button className="btn btn-ghost" disabled={busy} onClick={() => run(async () => { await api.unlinkRepo(project.name); }, "Repository unlinked. Pushes no longer deploy.")}><Icon.trash size={14} /> Unlink repository</button>
       </div>
+    </Card>
+  );
+}
+
+function AccessSettings({ project, onChanged, onError }: { project: Project; onChanged: (msg: string) => void; onError: (msg: string | null) => void }) {
+  const members = usePolling(() => api.members(project.name), [project.name], 10000);
+  const team = usePolling(() => api.users(), [], 15000);
+  const [email, setEmail] = useState("");
+  const [role, setRole] = useState("member");
+  const [busy, setBusy] = useState(false);
+  const memberEmails = new Set((members.data ?? []).map((m) => m.email));
+  const candidates = (team.data ?? []).filter((u) => !memberEmails.has(u.email));
+
+  async function run(fn: () => Promise<unknown>, done: string) {
+    setBusy(true);
+    onError(null);
+    try { await fn(); onChanged(done); members.reload(); } catch (e) { onError(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
+  }
+
+  return (
+    <Card title="Access" description="Only these people and site administrators can see this project. Administrators can also change settings, members and delete it.">
+      <table className="kv-table">
+        <tbody>
+          {(members.data ?? []).map((m) => (
+            <tr key={m.email}>
+              <td className="strong">{m.email}</td>
+              <td>
+                <select className="select-sm" value={m.role} disabled={busy} onChange={(e) => run(() => api.updateMember(project.name, m.email, e.target.value), `${m.email} is now a project ${e.target.value}.`)}>
+                  <option value="member">member</option>
+                  <option value="admin">admin</option>
+                </select>
+              </td>
+              <td className="right"><button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => run(() => api.removeMember(project.name, m.email), `Removed ${m.email} from the project.`)}><Icon.trash size={13} /> Remove</button></td>
+            </tr>
+          ))}
+          {members.data && members.data.length === 0 && <tr><td colSpan={3} className="muted">No members yet; only site administrators can see this project.</td></tr>}
+        </tbody>
+      </table>
+      <form className="inline-form" onSubmit={(e) => { e.preventDefault(); if (!email) return; run(async () => { await api.addMember(project.name, email, role); setEmail(""); }, `Added ${email}.`); }}>
+        <select value={email} onChange={(e) => setEmail(e.target.value)} required>
+          <option value="">Add a team member…</option>
+          {candidates.map((u) => <option key={u.email} value={u.email}>{u.email}</option>)}
+        </select>
+        <select className="select-sm" value={role} onChange={(e) => setRole(e.target.value)}><option value="member">member</option><option value="admin">admin</option></select>
+        <button className="btn btn-primary" disabled={busy || !email}>Add</button>
+      </form>
+      <p className="muted" style={{ marginTop: 10 }}>Team members are invited on the <a className="link" href="/settings/team" onClick={(e) => { e.preventDefault(); navigate("/settings/team"); }}>Team page</a>.</p>
     </Card>
   );
 }

@@ -44,6 +44,14 @@ CREATE TABLE IF NOT EXISTS env_bindings (
     PRIMARY KEY (project_id, key)
 );
 
+CREATE TABLE IF NOT EXISTS project_members (
+    project_id  INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    email       TEXT NOT NULL,
+    role        TEXT NOT NULL CHECK (role IN ('admin', 'member')),
+    created_at  TEXT NOT NULL,
+    PRIMARY KEY (project_id, email)
+);
+
 CREATE TABLE IF NOT EXISTS users (
     email       TEXT PRIMARY KEY,
     role        TEXT NOT NULL CHECK (role IN ('admin', 'member')),

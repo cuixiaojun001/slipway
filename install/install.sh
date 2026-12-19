@@ -284,6 +284,9 @@ for d in slipway-buildkit slipway-dex slipway-server; do
   until kubectl -n slipway get "deployment/$d" >/dev/null 2>&1 || [ $n -ge 60 ]; do sleep 2; n=$((n+1)); done
 done
 
+# Keep accounts that were created through the dashboard when (re)applying the Dex config.
+existing_users="$(kubectl -n slipway get configmap slipway-dex -o jsonpath='{.data.config\.yaml}' 2>/dev/null | awk '/^staticPasswords:/{f=1; print; next} f && /^[^ #-]/{f=0} f' || true)"
+[ -n "$existing_users" ] || existing_users="staticPasswords: []"
 # Dex is the identity provider behind account sign-in. The addon starts it with a
 # placeholder configuration; apply the real one and restart it before the server
 # discovers the issuer.
@@ -311,7 +314,7 @@ data:
           - '$SCHEME://slipway.$BASE_DOMAIN/auth/callback'
         name: Slipway
         secret: $OIDC_SECRET
-    staticPasswords: []
+    ${existing_users}
 DEX_EOF
 kubectl -n slipway rollout restart deployment/slipway-dex >/dev/null
 
