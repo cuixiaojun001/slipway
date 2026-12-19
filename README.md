@@ -4,6 +4,8 @@
 
 > Status: early. The v1 core loop is verified end to end: install on a fresh Ubuntu server, deploy through the CLI or the dashboard, attach a database, roll back, delete.
 
+> New to the project? Start with [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (Chinese, illustrated): what the pieces are, what happens on a deploy, and what KubeVela, BuildKit and CNB mean here.
+
 ## Why
 
 AI coding tools let anyone produce working code, but "it works on my machine" is not "I can share it". Slipway closes that gap for people without an ops background: one command installs the platform on a server, and deploying is a drag-and-drop or a single `slipway deploy`.
