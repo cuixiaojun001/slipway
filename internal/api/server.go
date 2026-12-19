@@ -216,8 +216,6 @@ func (s *Server) projectViewFor(r *http.Request, p *store.Project) (projectView,
 	return v, nil
 }
 
-func (s *Server) projectRoleFor(r *http.Request, p *store.Project) string { return s.projectRole(r, p) }
-
 func (s *Server) projectView(ctx context.Context, p *store.Project) (projectView, error) {
 	status := "empty"
 	ds, err := s.store.ListDeployments(ctx, p.ID)

@@ -1,0 +1,42 @@
+# Slipway all-in-one: k3s + KubeVela + Slipway in one container, for trying Slipway
+# on a developer machine with Docker. Production installs use install/install.sh.
+#
+#   docker run -d --name slipway --privileged -p 8080:80 -p 80:80 \
+#     -v slipway-data:/var/lib/rancher/k3s ghcr.io/cuixiaojun001/slipway/all-in-one:latest
+FROM rancher/k3s:v1.35.5-k3s1 AS k3s
+
+FROM alpine:3.20
+# Tools for the installer plus the kernel-side helpers k3s expects next to its binary.
+RUN apk add --no-cache bash curl openssl git ca-certificates iptables ip6tables conntrack-tools \
+    fuse-overlayfs iproute2 ipset pigz util-linux ethtool coreutils findutils
+COPY --from=k3s /bin/k3s /usr/local/bin/k3s
+# The CNI plugins in k3s's data bundle are symlinks to this multi-call binary.
+COPY --from=k3s /bin/cni /bin/cni
+COPY --from=k3s /bin/runc /bin/runc
+COPY --from=k3s /bin/containerd-shim-runc-v2 /bin/containerd-shim-runc-v2
+RUN ln -s /usr/local/bin/k3s /bin/k3s && ln -s /usr/local/bin/k3s /bin/containerd \
+    && ln -s /usr/local/bin/k3s /bin/ctr && ln -s /usr/local/bin/k3s /bin/crictl \
+    && ln -s /usr/local/bin/k3s /bin/kubectl
+# k3s finds its CNI plugins through PATH, as in the official image.
+ENV PATH=/var/lib/rancher/k3s/data/cni:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# The CNI plugins and helper binaries k3s ships; restored into the data volume on first start.
+COPY --from=k3s /var/lib/rancher/k3s/data /k3s-bundle/data
+ARG VELA_VERSION=v1.12.0
+# A vendored tarball in docker/vendor/ is used when present (offline builds); otherwise
+# the release is downloaded.
+COPY docker/vendor/ /vela-vendor/
+RUN ARCH="$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')" && \
+    if [ -f "/vela-vendor/vela-linux-${ARCH}.tar.gz" ]; then \
+      tar -xzf "/vela-vendor/vela-linux-${ARCH}.tar.gz" -C /tmp; \
+    else \
+      curl -fsSL "https://github.com/kubevela/kubevela/releases/download/v${VELA_VERSION}/vela-v${VELA_VERSION}-linux-${ARCH}.tar.gz" | tar -xz -C /tmp; \
+    fi && mv "/tmp/linux-${ARCH}/vela" /usr/local/bin/vela && rm -rf /tmp/linux-* /vela-vendor
+COPY install/ /slipway/install/
+COPY addon/ /slipway/addon/
+COPY docker/entrypoint.sh /entrypoint.sh
+COPY docker/installer.sh /installer.sh
+ARG SERVER_IMAGE=ghcr.io/cuixiaojun001/slipway/server:dev
+ENV SLIPWAY_SERVER_IMAGE=${SERVER_IMAGE}
+VOLUME /var/lib/rancher/k3s
+EXPOSE 80 8080
+ENTRYPOINT ["/entrypoint.sh"]

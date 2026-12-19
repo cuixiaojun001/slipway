@@ -9,7 +9,11 @@ on:
       - cmd/server/**
       - internal/**
       - web/**
+      - addon/**
+      - install/**
+      - docker/**
       - Dockerfile
+      - Dockerfile.all-in-one
       - go.mod
       - go.sum
   workflow_dispatch:
@@ -23,6 +27,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       IMAGE: ghcr.io/${{ github.repository }}/server
+      ALL_IN_ONE: ghcr.io/${{ github.repository }}/all-in-one
     steps:
       - uses: actions/checkout@v4
       - uses: docker/login-action@v3
@@ -36,4 +41,7 @@ jobs:
           docker build -t "$IMAGE:dev" -t "$IMAGE:sha-$SHORT" .
           docker push "$IMAGE:dev"
           docker push "$IMAGE:sha-$SHORT"
-          echo "pushed $IMAGE:dev and :sha-$SHORT"
+          docker build -f Dockerfile.all-in-one --build-arg SERVER_IMAGE="$IMAGE:sha-$SHORT" -t "$ALL_IN_ONE:dev" -t "$ALL_IN_ONE:latest" .
+          docker push "$ALL_IN_ONE:dev"
+          docker push "$ALL_IN_ONE:latest"
+          echo "pushed $IMAGE:dev, :sha-$SHORT and $ALL_IN_ONE:dev, :latest"

@@ -128,10 +128,8 @@ type LoginData struct {
 	CodeVerifier string
 }
 
-// Login prepares an authorization-code request with PKCE.
-func (p *Provider) Login() (LoginData, error) { return p.LoginWith("") }
-
-// LoginWith starts sign-in through a specific Dex connector such as "github".
+// LoginWith starts sign-in through a specific Dex connector such as "github"; an
+// empty connector lets Dex pick (its chooser page, or the only connector).
 func (p *Provider) LoginWith(connector string) (LoginData, error) {
 	verifier, err := randomToken(32)
 	if err != nil {

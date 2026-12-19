@@ -36,7 +36,7 @@ type Result struct {
 	Framework      Framework
 	Port           int
 	PackageManager string
-	BuildScript    string // package.json "build" command, empty if none
+	BuildScript    string // Node: package.json "build" command; Rust: crate name; Go: module path. Empty if none
 	StartScript    string // package.json "start" command, empty if none
 	ServerKind     string // ServerASGI or ServerWSGI for Python web apps
 }
@@ -52,8 +52,10 @@ func DefaultPort(framework Framework) int {
 		return 8000
 	case Streamlit:
 		return 8501
-	case Go, PHP, Rust:
+	case Go, Rust:
 		return 8080
+	case PHP:
+		return 80 // php:*-apache serves on Apache's port 80
 	}
 	return 0
 }
@@ -77,7 +79,7 @@ func Detect(fsys fs.FS) (Result, error) {
 		return Result{Framework: Go, Port: 8080, BuildScript: firstGoModule(fsys)}, nil
 	}
 	if exists(fsys, "composer.json") || (exists(fsys, "index.php") && !exists(fsys, "index.html")) {
-		return Result{Framework: PHP, Port: 8080}, nil
+		return Result{Framework: PHP, Port: 80}, nil
 	}
 	if exists(fsys, "Cargo.toml") {
 		return Result{Framework: Rust, Port: 8080, BuildScript: cargoPackageName(fsys)}, nil
@@ -88,7 +90,8 @@ func Detect(fsys fs.FS) (Result, error) {
 	return Result{}, ErrUnsupported
 }
 
-// firstGoModule returns the module path; it is informational for the build recipe.
+// firstGoModule returns the module path, stored on Result.BuildScript; the Go recipe
+// itself builds every package in the module and does not need it.
 func firstGoModule(fsys fs.FS) string {
 	b, err := fs.ReadFile(fsys, "go.mod")
 	if err != nil {

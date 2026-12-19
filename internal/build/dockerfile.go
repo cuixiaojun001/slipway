@@ -271,7 +271,7 @@ func phpDockerfile(fsys fs.FS) string {
 	}
 	lines = append(lines,
 		"COPY . /var/www/html",
-		"EXPOSE 8080",
+		"EXPOSE 80",
 	)
 	return render(lines)
 }

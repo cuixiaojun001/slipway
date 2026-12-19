@@ -19,6 +19,8 @@
 #   --github-webhook-secret <s>
 #   --automation-token <token>   Also accept this static token as an administrator, for CI
 #                     and scripts. People sign in with accounts instead.
+#   --local           Run on a developer machine or inside Docker: everything answers on
+#                     localhost (dashboard http://localhost:8080, apps at http://<name>.localhost).
 #   --skip-k3s        Use the cluster in the current KUBECONFIG instead of installing k3s.
 #   --skip-cli        Do not install the slipway CLI on this machine.
 #
@@ -40,6 +42,7 @@ AUTOMATION_TOKEN=""
 MIRROR=""
 SKIP_K3S=0
 SKIP_CLI=0
+LOCAL=0
 GITHUB_PROXY="${GITHUB_PROXY:-}"
 
 REGISTRY_REF="localhost:5000"
@@ -62,8 +65,9 @@ while [ $# -gt 0 ]; do
     --image-tar) IMAGE_TAR="${2:?--image-tar needs a value}"; shift 2 ;;
     --mirror) MIRROR="${2:?--mirror needs a value}"; shift 2 ;;
     --skip-k3s) SKIP_K3S=1; shift ;;
+    --local) LOCAL=1; shift ;;
     --skip-cli) SKIP_CLI=1; shift ;;
-    -h|--help) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown option: $1" ;;
   esac
 done
@@ -128,7 +132,11 @@ else
 fi
 
 log "waiting for the node to be ready"
-kubectl wait --for=condition=Ready nodes --all --timeout=300s
+n=0
+until kubectl wait --for=condition=Ready nodes --all --timeout=60s >/dev/null 2>&1; do
+  n=$((n+1)); [ $n -lt 10 ] || { kubectl get nodes; die "nodes did not become ready"; }
+  sleep 5
+done
 
 if [ -n "$IMAGE_TAR" ]; then
   # `docker save` keeps the image name, so --image must match the name inside the tarball.
@@ -155,18 +163,29 @@ kubectl -n vela-system wait --for=condition=Available deployment/kubevela-vela-c
 
 # ---------------------------------------------------------------------------
 log "step 3/4: Slipway configuration"
-if [ -z "$DOMAIN" ]; then
+SCHEME="http"
+if [ "$TLS" = "true" ]; then
+  SCHEME="https"
+fi
+if [ "$LOCAL" -eq 1 ]; then
+  BASE_DOMAIN="localhost"
+elif [ -z "$DOMAIN" ]; then
   NODE_IP="$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')"
   [ -n "$NODE_IP" ] || die "could not determine the node IP; pass --domain"
   BASE_DOMAIN="$NODE_IP.nip.io"
 else
   BASE_DOMAIN="$DOMAIN"
 fi
-
-SCHEME="http"
-if [ "$TLS" = "true" ]; then
-  SCHEME="https"
+# In local mode the browser reaches everything through http://localhost:8080 (or port 80).
+PUBLIC_API_URL="$SCHEME://api.$BASE_DOMAIN"
+DEX_ISSUER="$SCHEME://dex.$BASE_DOMAIN"
+DEX_REDIRECT="$SCHEME://slipway.$BASE_DOMAIN/auth/callback"
+if [ "$LOCAL" -eq 1 ]; then
+  PUBLIC_API_URL="http://localhost:8080"
+  DEX_ISSUER="http://localhost/dex"
+  DEX_REDIRECT="http://localhost:8080/auth/callback"
 fi
+
 kubectl create namespace slipway --dry-run=client -o yaml | kubectl apply -f -
 
 # Secrets survive re-runs: read what exists, generate what is missing.
@@ -191,10 +210,10 @@ kubectl -n slipway create configmap slipway-config \
   --from-literal=SLIPWAY_POSTGRES_USER=postgres \
   --from-literal=SLIPWAY_POSTGRES_ADMIN_DB=postgres \
   --from-literal=SLIPWAY_GITHUB_APP_SLUG="$GH_APP_SLUG" \
-  --from-literal=SLIPWAY_PUBLIC_API_URL="$SCHEME://api.$BASE_DOMAIN" \
-  --from-literal=SLIPWAY_OIDC_ISSUER="$SCHEME://dex.$BASE_DOMAIN" \
+  --from-literal=SLIPWAY_PUBLIC_API_URL="$PUBLIC_API_URL" \
+  --from-literal=SLIPWAY_OIDC_ISSUER="$DEX_ISSUER" \
   --from-literal=SLIPWAY_OIDC_CLIENT_ID=slipway \
-  --from-literal=SLIPWAY_OIDC_REDIRECT_URL="$SCHEME://slipway.$BASE_DOMAIN/auth/callback" \
+  --from-literal=SLIPWAY_OIDC_REDIRECT_URL="$DEX_REDIRECT" \
   --from-literal=SLIPWAY_OIDC_INTERNAL_URL="http://slipway-dex.slipway.svc:5556" \
   --from-literal=SLIPWAY_DEX_NAMESPACE=slipway \
   --dry-run=client -o yaml | kubectl apply -f -
@@ -239,6 +258,14 @@ spec:
 TLS_EOF
 fi
 
+DASHBOARD_URL="$SCHEME://slipway.$BASE_DOMAIN"
+if [ "$LOCAL" -eq 1 ]; then
+  DASHBOARD_URL="http://localhost:8080"
+fi
+LOCAL_RULES=""
+if [ "$LOCAL" -eq 1 ]; then
+  LOCAL_RULES=$(printf '    - host: localhost\n      http:\n        paths:\n          - path: /dex\n            pathType: Prefix\n            backend:\n              service:\n                name: slipway-dex\n                port:\n                  number: 5556\n          - path: /\n            pathType: Prefix\n            backend:\n              service:\n                name: slipway-server\n                port:\n                  number: 8080')
+fi
 API_TLS=""
 if [ "$TLS" = "true" ]; then
   API_TLS=$(printf '  annotations:\n    cert-manager.io/cluster-issuer: letsencrypt-prod\n  tls:\n    - hosts: [api.%s, slipway.%s, dex.%s]\n      secretName: slipway-api-tls' "$BASE_DOMAIN" "$BASE_DOMAIN" "$BASE_DOMAIN")
@@ -298,7 +325,7 @@ metadata:
   namespace: slipway
 data:
   config.yaml: |
-    issuer: $SCHEME://dex.$BASE_DOMAIN
+    issuer: $DEX_ISSUER
     storage:
       type: sqlite3
       config:
@@ -311,7 +338,7 @@ data:
     staticClients:
       - id: slipway
         redirectURIs:
-          - '$SCHEME://slipway.$BASE_DOMAIN/auth/callback'
+          - '$DEX_REDIRECT'
         name: Slipway
         secret: $OIDC_SECRET
     ${existing_users}
@@ -337,8 +364,8 @@ fi
 log "Slipway is up"
 cat <<EOF
 
-  Dashboard   : $SCHEME://slipway.$BASE_DOMAIN
-  API address : $SCHEME://api.$BASE_DOMAIN
+  Dashboard   : $DASHBOARD_URL
+  API address : $PUBLIC_API_URL
   Apps        : $SCHEME://<project>.$BASE_DOMAIN
 
 if [ -n "$GH_APP_ID" ]; then

@@ -66,7 +66,7 @@ func (p *PostgresProvisioner) Provision(ctx context.Context, project *store.Proj
 		return nil, err
 	}
 	defer admin.Close()
-	// Identifiers are built from the numeric project id, so quoting them is sufficient.
+	// Identifiers are built from the numeric project id, so they need no quoting.
 	for _, stmt := range []string{
 		fmt.Sprintf(`CREATE ROLE %s LOGIN PASSWORD '%s'`, name, password),
 		fmt.Sprintf(`CREATE DATABASE %s OWNER %s`, name, name),

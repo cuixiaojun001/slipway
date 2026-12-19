@@ -63,12 +63,6 @@ func (l *LogBuffer) push(line string) {
 	}
 }
 
-func (l *LogBuffer) Lines() []string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return append([]string(nil), l.lines...)
-}
-
 func (l *LogBuffer) Done() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()

@@ -153,7 +153,7 @@ func TestGoPHPAndRustDockerfiles(t *testing.T) {
 	}
 
 	fsys := fsWith(map[string]string{"composer.json": "{}", "index.php": ""})
-	df, err = Dockerfile(fsys, detect.Result{Framework: detect.PHP, Port: 8080})
+	df, err = Dockerfile(fsys, detect.Result{Framework: detect.PHP, Port: 80})
 	if err != nil {
 		t.Fatal(err)
 	}

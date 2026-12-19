@@ -17,6 +17,7 @@ spec:
       containers:
         - name: server
           image: ghcr.io/cuixiaojun001/slipway/server:dev
+          imagePullPolicy: Always
           ports:
             - containerPort: 8080
           envFrom:
