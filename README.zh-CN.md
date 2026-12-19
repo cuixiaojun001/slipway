@@ -13,7 +13,7 @@
 本机需要装好 Docker（macOS 或 Windows 用 Docker Desktop）。Kubernetes 运行在容器里，所以要加 `--privileged`。
 
 ```bash
-docker run -d --name slipway --privileged -p 8080:80 -p 80:80 \
+docker run -d --name slipway --hostname slipway --privileged -p 8080:80 -p 80:80 \
   -v slipway-data:/var/lib/rancher/k3s \
   ghcr.io/cuixiaojun001/slipway/all-in-one:latest
 ```

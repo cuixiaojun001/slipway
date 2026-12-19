@@ -1,7 +1,7 @@
 # Slipway all-in-one: k3s + KubeVela + Slipway in one container, for trying Slipway
 # on a developer machine with Docker. Production installs use install/install.sh.
 #
-#   docker run -d --name slipway --privileged -p 8080:80 -p 80:80 \
+#   docker run -d --name slipway --hostname slipway --privileged -p 8080:80 -p 80:80 \
 #     -v slipway-data:/var/lib/rancher/k3s ghcr.io/cuixiaojun001/slipway/all-in-one:latest
 FROM rancher/k3s:v1.35.5-k3s1 AS k3s
 

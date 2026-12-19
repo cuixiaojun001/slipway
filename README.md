@@ -13,7 +13,7 @@ English | [简体中文](README.zh-CN.md)
 You need Docker (Docker Desktop on macOS or Windows). Kubernetes runs inside the container, which is why it needs `--privileged`.
 
 ```bash
-docker run -d --name slipway --privileged -p 8080:80 -p 80:80 \
+docker run -d --name slipway --hostname slipway --privileged -p 8080:80 -p 80:80 \
   -v slipway-data:/var/lib/rancher/k3s \
   ghcr.io/cuixiaojun001/slipway/all-in-one:latest
 ```
