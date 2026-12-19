@@ -13,6 +13,10 @@
 #   --mirror <url>    Docker Hub mirror for image pulls (helpful in mainland China).
 #   --email <addr>    Enable HTTPS for the API and every app: installs cert-manager and
 #                     requests Let's Encrypt certificates for --domain (or the nip.io hosts).
+#   --github-app-id <id>          Enable the GitHub integration: deploy private repositories
+#   --github-app-key <pem>        and redeploy on push. Pass the App ID, its private key file,
+#   --github-app-slug <slug>      the app's URL slug and the webhook secret. See docs/GITHUB.md.
+#   --github-webhook-secret <s>
 #   --skip-k3s        Use the cluster in the current KUBECONFIG instead of installing k3s.
 #   --skip-cli        Do not install the slipway CLI on this machine.
 #
@@ -26,6 +30,10 @@ IMAGE_TAR=""
 DOMAIN=""
 EMAIL=""
 TLS="false"
+GH_APP_ID=""
+GH_APP_KEY=""
+GH_APP_SLUG=""
+GH_WEBHOOK_SECRET=""
 MIRROR=""
 SKIP_K3S=0
 SKIP_CLI=0
@@ -42,12 +50,16 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --domain) DOMAIN="${2:?--domain needs a value}"; shift 2 ;;
     --email) EMAIL="${2:?--email needs a value}"; TLS="true"; shift 2 ;;
+    --github-app-id) GH_APP_ID="${2:?--github-app-id needs a value}"; shift 2 ;;
+    --github-app-key) GH_APP_KEY="${2:?--github-app-key needs a value}"; shift 2 ;;
+    --github-app-slug) GH_APP_SLUG="${2:?--github-app-slug needs a value}"; shift 2 ;;
+    --github-webhook-secret) GH_WEBHOOK_SECRET="${2:?--github-webhook-secret needs a value}"; shift 2 ;;
     --image) IMAGE="${2:?--image needs a value}"; shift 2 ;;
     --image-tar) IMAGE_TAR="${2:?--image-tar needs a value}"; shift 2 ;;
     --mirror) MIRROR="${2:?--mirror needs a value}"; shift 2 ;;
     --skip-k3s) SKIP_K3S=1; shift ;;
     --skip-cli) SKIP_CLI=1; shift ;;
-    -h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown option: $1" ;;
   esac
 done
@@ -170,7 +182,18 @@ kubectl -n slipway create configmap slipway-config \
   --from-literal=SLIPWAY_POSTGRES_PORT=5432 \
   --from-literal=SLIPWAY_POSTGRES_USER=postgres \
   --from-literal=SLIPWAY_POSTGRES_ADMIN_DB=postgres \
+  --from-literal=SLIPWAY_GITHUB_APP_SLUG="$GH_APP_SLUG" \
   --dry-run=client -o yaml | kubectl apply -f -
+
+if [ -n "$GH_APP_ID" ]; then
+  [ -f "$GH_APP_KEY" ] || die "--github-app-key must point to the app's .pem file"
+  log "storing GitHub App credentials"
+  kubectl -n slipway create secret generic slipway-github \
+    --from-literal=SLIPWAY_GITHUB_APP_ID="$GH_APP_ID" \
+    --from-literal=SLIPWAY_GITHUB_WEBHOOK_SECRET="$GH_WEBHOOK_SECRET" \
+    --from-file=SLIPWAY_GITHUB_PRIVATE_KEY="$GH_APP_KEY" \
+    --dry-run=client -o yaml | kubectl apply -f -
+fi
 
 # BuildKit only needs configuration when Docker Hub is mirrored; the in-cluster registry
 # runs next to buildkitd and is reached as localhost:5000, which BuildKit treats as plain HTTP.
@@ -267,6 +290,10 @@ cat <<EOF
   API address : $SCHEME://api.$BASE_DOMAIN
   Token       : $TOKEN
   Apps        : $SCHEME://<project>.$BASE_DOMAIN
+
+if [ -n "$GH_APP_ID" ]; then
+  printf '\n  GitHub webhook URL for your App settings:\n    %s://api.%s/webhooks/github\n' "$SCHEME" "$BASE_DOMAIN"
+fi
 
 On your laptop:
 

@@ -104,6 +104,21 @@ func TestExtractKeepsPathsInsideDest(t *testing.T) {
 	}
 }
 
+func TestRepoFullName(t *testing.T) {
+	cases := map[string]string{
+		"https://github.com/octocat/Spoon-Knife":         "octocat/Spoon-Knife",
+		"https://github.com/octocat/Spoon-Knife.git":     "octocat/Spoon-Knife",
+		"https://github.com/octocat/Spoon-Knife/tree/gh": "octocat/Spoon-Knife",
+		"https://gitlab.com/octocat/Spoon-Knife":         "",
+		"https://github.com/octocat":                     "",
+	}
+	for in, want := range cases {
+		if got := RepoFullName(in); got != want {
+			t.Errorf("RepoFullName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestValidateGitURL(t *testing.T) {
 	for _, ok := range []string{"https://github.com/oam-dev/kubevela.git", "http://git.local/team/app.git"} {
 		if err := ValidateGitURL(ok); err != nil {

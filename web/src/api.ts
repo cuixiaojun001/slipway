@@ -59,6 +59,16 @@ export type Project = {
   createdAt: string;
   framework?: string;
   deployedAt?: string;
+  repo?: string;
+  branch?: string;
+  autoDeploy: boolean;
+};
+
+export type GitHubStatus = {
+  configured: boolean;
+  installUrl?: string;
+  webhookUrl?: string;
+  installations: { id: number; account: string; repositories: { fullName: string; private: boolean; defaultBranch: string }[] }[];
 };
 
 export type Deployment = {
@@ -93,8 +103,13 @@ export const api = {
     form.append("source", file);
     return request<Deployment>("POST", `/projects/${name}/deploy`, form);
   },
-  deployRepo: (name: string, gitUrl: string) =>
-    request<Deployment>("POST", `/projects/${name}/deploy`, { gitUrl }),
+  deployRepo: (name: string, gitUrl: string, branch = "") =>
+    request<Deployment>("POST", `/projects/${name}/deploy`, { gitUrl, branch }),
+  githubStatus: () => request<GitHubStatus>("GET", "/github/status"),
+  linkRepo: (name: string, repo: string, branch: string, autoDeploy: boolean, deploy = true) =>
+    request<Deployment | { linked: string }>("POST", `/projects/${name}/repo`, { repo, branch, autoDeploy, deploy }),
+  unlinkRepo: (name: string) => request<void>("DELETE", `/projects/${name}/repo`),
+
   rollback: (name: string, toDeploymentId?: number) =>
     request<Deployment>("POST", `/projects/${name}/rollback`, toDeploymentId ? { toDeploymentId } : {}),
   deleteProject: (name: string) => request<void>("DELETE", `/projects/${name}?confirm=true`),

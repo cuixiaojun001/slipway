@@ -177,6 +177,32 @@ KubeVela 的控制器拿到它之后，负责渲染出底层的 Deployment、Ser
 
 Ingress（域名转发）由 Slipway 自己用 client-go 创建，因为 KubeVela 1.12 里把原生资源挂到组件上的 `k8s-objects` **trait 并非内置**，需要额外装插件；为了少一个外部依赖，直接创建更稳。
 
+### 5.1 GitHub 集成是怎么工作的
+
+面板左侧的 **GitHub** 页面对应一套 GitHub App 集成（可选功能，安装时提供 App 参数即启用）：
+
+```mermaid
+sequenceDiagram
+  participant U as 你
+  participant GH as GitHub
+  participant S as slipway server
+
+  Note over S,GH: 一次性配置：安装脚本把 App ID、私钥、webhook 密钥存进集群 Secret
+  U->>GH: 在 GitHub 上安装 Slipway App，勾选允许部署的仓库
+  U->>S: 面板里选择仓库并关联到项目（勾选"推送时部署"）
+  S->>GH: 用私钥签一个短期 JWT，换取该安装的访问令牌
+  S->>GH: 列出可访问的仓库；之后用令牌 clone（私有仓库也可以）
+  GH-->>S: 每次有代码推送，GitHub 向 api.<域名>/webhooks/github 发送 push 事件
+  S->>S: 校验 HMAC 签名 → 找到关联了该仓库且开启自动部署的项目 → 自动部署
+```
+
+几个设计点：
+
+- **用 GitHub App 而不是个人令牌**：令牌是账号级别的长期凭据；App 的权限可以精确到仓库，且访问令牌短期有效、自动轮换。
+- **webhook 必须带密钥**：每个请求都用共享密钥做 HMAC-SHA256 签名校验，伪造的推送会被拒绝。
+- **只在关联了仓库、且开启"推送时部署"、且分支匹配时才触发**；同一项目同时只允许一个部署，推送太密集时多余的会被忽略。
+- 没有配置 App 时，仍然可以用公开仓库地址部署，只是不能访问私有仓库、也不会自动部署。
+
 ## 6. 数据模型
 
 数据库是 server 本地的一个 SQLite 文件（挂在持久卷上），非常小，只记"产品层"的信息：
@@ -191,6 +217,9 @@ erDiagram
   projects {
     int id PK
     string name UK "DNS 风格，如 next-app"
+    string repo "关联的 GitHub 仓库 owner/name（可空）"
+    string branch "跟踪的分支"
+    bool auto_deploy "推送时是否自动部署"
   }
   deployments {
     int id PK

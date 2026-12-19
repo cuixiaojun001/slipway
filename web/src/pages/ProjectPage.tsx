@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, navigate, streamLogs, type Deployment, type EnvVar, type Project } from "../api";
+import { api, navigate, streamLogs, type Deployment, type EnvVar, type GitHubStatus, type Project } from "../api";
 import { AppShell, Card, Crumb, DeployModal, ErrorNote, Icon, ProjectNav, StatusBadge, StatusIcon, duration, relativeTime, usePolling, type Section } from "../components/ui";
 
 export function ProjectPage({ name, initialDeployment }: { name: string; initialDeployment?: string }) {
@@ -106,6 +106,9 @@ export function ProjectPage({ name, initialDeployment }: { name: string; initial
             </Card>
           )}
           {section === "logs" && <LogPanel deploymentId={activeDeployment} deployments={ds} onSelect={showLogs} onEnded={refresh} />}
+          {section === "git" && p && (
+            <GitSection project={p} onLinked={(d) => { setSelected(d.id); setSection("logs"); refresh(); }} onChanged={(msg) => { setNotice(msg); refresh(); }} onError={setActionError} />
+          )}
           {section === "env" && p && <EnvSettings project={p} onChanged={(msg) => { setNotice(msg); setActionError(null); }} onError={setActionError} />}
           {section === "database" && p && (
             <Card title="Postgres database" description="A database dedicated to this project. DATABASE_URL is injected into the app on its next deployment."
@@ -282,6 +285,67 @@ function EnvSettings({ project, onChanged, onError }: { project: Project; onChan
         <input className="mono" value={value} onChange={(e) => setValue(e.target.value)} placeholder="value" />
         <button className="btn btn-ghost" disabled={busy || !key}>Add</button>
       </form>
+    </Card>
+  );
+}
+
+function GitSection({ project, onLinked, onChanged, onError }: { project: Project; onLinked: (d: Deployment) => void; onChanged: (msg: string) => void; onError: (msg: string | null) => void }) {
+  const [status, setStatus] = useState<GitHubStatus | null>(null);
+  const [repo, setRepo] = useState("");
+  const [branch, setBranch] = useState("");
+  const [autoDeploy, setAutoDeploy] = useState(true);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => { api.githubStatus().then(setStatus).catch((e) => onError(e instanceof Error ? e.message : String(e))); }, [onError]);
+  const repos = (status?.installations ?? []).flatMap((i) => i.repositories.map((r) => ({ ...r, account: i.account })));
+
+  async function run(fn: () => Promise<void>, done?: string) {
+    setBusy(true); onError(null);
+    try { await fn(); if (done) onChanged(done); } catch (e) { onError(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
+  }
+
+  if (!project.repo) {
+    return (
+      <Card title="Git repository" description="Link a repository to deploy from it and to redeploy automatically on every push.">
+        {status && !status.configured && (
+          <p className="muted">The GitHub App is not configured on this server yet. See <a className="link" href="/settings/github" onClick={(e) => { e.preventDefault(); navigate("/settings/github"); }}>GitHub settings</a> for the five-minute setup, or deploy a public repository with <strong>Deploy → Git repository</strong>.</p>
+        )}
+        {status?.configured && (
+          <form className="inline-form" onSubmit={(e) => { e.preventDefault(); if (!repo) return; run(async () => { const r = await api.linkRepo(project.name, repo.replace("https://github.com/", ""), branch, autoDeploy); if ("id" in r) onLinked(r); else onChanged(`Linked ${repo}.`); }); }}>
+            <select className="mono" value={repo} onChange={(e) => { setRepo(e.target.value); setBranch(repos.find((r) => "https://github.com/" + r.fullName === e.target.value)?.defaultBranch ?? ""); }} required>
+              <option value="">Choose a repository</option>
+              {repos.map((r) => <option key={r.fullName} value={"https://github.com/" + r.fullName}>{r.account}/{r.fullName}{r.private ? " · private" : ""}</option>)}
+            </select>
+            <input className="mono" value={branch} onChange={(e) => setBranch(e.target.value)} placeholder="branch (default)" />
+            <label className="check"><input type="checkbox" checked={autoDeploy} onChange={(e) => setAutoDeploy(e.target.checked)} /> Deploy on push</label>
+            <button className="btn btn-primary" disabled={busy || !repo}>Link & deploy</button>
+          </form>
+        )}
+      </Card>
+    );
+  }
+
+  return (
+    <Card title="Git repository" description={project.autoDeploy ? "Every push to the tracked branch redeploys this project." : "Deploy-on-push is off; deploy manually when you want."}
+      actions={
+        <>
+          <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => run(async () => { await api.linkRepo(project.name, project.repo ?? "", project.branch ?? "", !project.autoDeploy, false); }, project.autoDeploy ? "Deploy on push disabled." : "Deploy on push enabled.")}>
+            {project.autoDeploy ? "Disable deploy on push" : "Enable deploy on push"}
+          </button>
+          <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => run(async () => { const d = await api.deployRepo(project.name, `https://github.com/${project.repo}`, project.branch ?? ""); onLinked(d); })}>
+            <Icon.rocket size={13} /> Deploy now
+          </button>
+        </>
+      }
+    >
+      <div className="kv-list">
+        <div><span>Repository</span><span><Icon.github size={14} className="muted" /> <a className="link mono" href={`https://github.com/${project.repo}`} target="_blank" rel="noreferrer">{project.repo}</a></span></div>
+        <div><span>Branch</span><span className="mono">{project.branch || "default branch"}</span></div>
+        <div><span>Deploy on push</span><span><span className={`badge badge-${project.autoDeploy ? "running" : "empty"} badge-sm`}>{project.autoDeploy ? "enabled" : "disabled"}</span></span></div>
+      </div>
+      <div className="inline-form">
+        <button className="btn btn-ghost" disabled={busy} onClick={() => run(async () => { await api.unlinkRepo(project.name); }, "Repository unlinked. Pushes no longer deploy.")}><Icon.trash size={14} /> Unlink repository</button>
+      </div>
     </Card>
   );
 }

@@ -4,15 +4,17 @@ import { clearToken, getToken, navigate, setToken } from "./api";
 import { Icon } from "./components/ui";
 import { Dashboard } from "./pages/Dashboard";
 import { ProjectPage } from "./pages/ProjectPage";
+import { GitHubSettings } from "./pages/GitHubSettings";
 import "./styles.css";
 
-type Route = { page: "home" } | { page: "project"; name: string; deployment?: string };
+type Route = { page: "home" } | { page: "github" } | { page: "project"; name: string; deployment?: string };
 
 function parseRoute(): Route {
   const match = window.location.pathname.match(/^\/p\/([^/]+)\/?$/);
   if (match) {
     return { page: "project", name: decodeURIComponent(match[1]), deployment: new URLSearchParams(window.location.search).get("deployment") ?? undefined };
   }
+  if (window.location.pathname.replace(/\/+$/, "") === "/settings/github") return { page: "github" };
   return { page: "home" };
 }
 
@@ -82,6 +84,7 @@ function App() {
 
   if (!authed) return <Login onDone={() => setAuthed(true)} />;
 
+  if (route.page === "github") return <GitHubSettings />;
   if (route.page === "project") return <ProjectPage key={route.name + (route.deployment ?? "")} name={route.name} initialDeployment={route.deployment} />;
   return <Dashboard />;
 }

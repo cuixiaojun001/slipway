@@ -10,6 +10,7 @@ import (
 
 	"github.com/cuixiaojun001/slipway/internal/api"
 	"github.com/cuixiaojun001/slipway/internal/deployer"
+	"github.com/cuixiaojun001/slipway/internal/github"
 	"github.com/cuixiaojun001/slipway/internal/store"
 )
 
@@ -61,7 +62,10 @@ func run() error {
 		}
 	}
 
-	srv := api.New(st, api.Config{Token: token, BaseDomain: baseDomain}, dep, prov)
+	srv := api.New(st, api.Config{Token: token, BaseDomain: baseDomain, TLS: os.Getenv("SLIPWAY_TLS") == "true"}, dep, prov)
+	if appID := os.Getenv("SLIPWAY_GITHUB_APP_ID"); appID != "" && os.Getenv("SLIPWAY_GITHUB_PRIVATE_KEY") != "" {
+		srv.SetGitHub(github.New(appID, []byte(os.Getenv("SLIPWAY_GITHUB_PRIVATE_KEY")), os.Getenv("SLIPWAY_GITHUB_WEBHOOK_SECRET"), env("SLIPWAY_GITHUB_APP_SLUG", "")))
+	}
 	addr := env("SLIPWAY_LISTEN_ADDR", ":8080")
 	slog.Info("slipway server listening", "addr", addr, "deployer", fmt.Sprintf("%T", dep), "provisioner", fmt.Sprintf("%T", prov))
 	return http.ListenAndServe(addr, srv.Handler())

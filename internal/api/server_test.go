@@ -5,19 +5,28 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/cuixiaojun001/slipway/internal/github"
 	"github.com/cuixiaojun001/slipway/internal/store"
 )
 
@@ -67,6 +76,7 @@ type harness struct {
 	t        *testing.T
 	store    *store.Store
 	deployer *fakeDeployer
+	srv      *Server
 	handler  http.Handler
 }
 
@@ -78,7 +88,7 @@ func newHarness(t *testing.T, d *fakeDeployer) *harness {
 	}
 	t.Cleanup(func() { st.Close() })
 	srv := New(st, Config{Token: "secret", BaseDomain: "apps.test"}, d, nil)
-	return &harness{t: t, store: st, deployer: d, handler: srv.Handler()}
+	return &harness{t: t, store: st, deployer: d, srv: srv, handler: srv.Handler()}
 }
 
 func (h *harness) do(method, path, body string, authenticated bool) *httptest.ResponseRecorder {
@@ -391,6 +401,108 @@ func TestDeleteProject(t *testing.T) {
 	if len(fake.deleted) != 1 || fake.deleted[0] != "my-app" {
 		t.Fatalf("workload delete not requested: %v", fake.deleted)
 	}
+}
+
+// fakeClone writes a minimal Next.js project instead of touching the network.
+func fakeClone(ctx context.Context, url, branch, dest string) error {
+	if err := os.WriteFile(filepath.Join(dest, "package.json"), []byte(`{"dependencies":{"next":"15"},"scripts":{"build":"next build","start":"next start"}}`), 0o644); err != nil {
+		return err
+	}
+	if _, err := os.Create(filepath.Join(dest, "src", "app", "page.tsx")); err != nil && !os.IsExist(err) {
+		if err := os.MkdirAll(filepath.Join(dest, "src", "app"), 0o755); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func TestLinkRepoDeploys(t *testing.T) {
+	h := newHarness(t, &fakeDeployer{image: "img"})
+	h.srv.cloneRepo = fakeClone
+	h.createProject("my-app")
+
+	if rec := h.do("POST", "/projects/my-app/repo", `{"repo":"not a repo"}`, true); rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid repo: %d %s", rec.Code, rec.Body)
+	}
+	rec := h.do("POST", "/projects/my-app/repo", `{"repo":"https://github.com/octo/app.git","branch":"main","autoDeploy":true}`, true)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("link: %d %s", rec.Code, rec.Body)
+	}
+	d := waitForStatus(t, h.store, decodeID(t, rec.Body.String()), store.StatusRunning)
+	if d.Source != store.SourceGit || d.GitURL != "https://github.com/octo/app" {
+		t.Fatalf("deployment = %+v", d)
+	}
+	rec = h.do("GET", "/projects/my-app", "", true)
+	for _, want := range []string{`"repo":"octo/app"`, `"branch":"main"`, `"autoDeploy":true`} {
+		if !strings.Contains(rec.Body.String(), want) {
+			t.Errorf("project view missing %s: %s", want, rec.Body)
+		}
+	}
+	if rec := h.do("DELETE", "/projects/my-app/repo", "", true); rec.Code != http.StatusNoContent {
+		t.Fatalf("unlink: %d", rec.Code)
+	}
+	rec = h.do("GET", "/projects/my-app", "", true)
+	if strings.Contains(rec.Body.String(), `"repo":"octo/app"`) || !strings.Contains(rec.Body.String(), `"autoDeploy":false`) {
+		t.Fatalf("project after unlink: %s", rec.Body)
+	}
+}
+
+func signedBody(t *testing.T, secret string, event string, payload []byte) *http.Request {
+	t.Helper()
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write(payload)
+	req := httptest.NewRequest(http.MethodPost, "/webhooks/github", bytes.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-GitHub-Event", event)
+	req.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	return req
+}
+
+func TestGitHubWebhook(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t, &fakeDeployer{image: "img"})
+	h.srv.SetGitHub(github.New("1", pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}), "whsec", "slipway-test"))
+	h.srv.cloneRepo = fakeClone
+	h.createProject("my-app")
+	rec := h.do("POST", "/projects/my-app/repo", `{"repo":"octo/app","branch":"main","autoDeploy":true}`, true)
+	waitForStatus(t, h.store, decodeID(t, rec.Body.String()), store.StatusRunning)
+
+	push := func(branch string) []byte {
+		return []byte(fmt.Sprintf(`{"ref":"refs/heads/%s","repository":{"full_name":"octo/app"},"sender":{"login":"octo"}}`, branch))
+	}
+	// Bad signature is rejected.
+	bad := signedBody(t, "wrong", "push", push("main"))
+	if rec := httptest.NewRecorder(); func() bool { h.handler.ServeHTTP(rec, bad); return rec.Code != http.StatusUnauthorized }() {
+		t.Fatalf("bad signature accepted: %d", rec.Code)
+	}
+	// Another branch does not trigger a deploy.
+	other := httptest.NewRecorder()
+	h.handler.ServeHTTP(other, signedBody(t, "whsec", "push", push("develop")))
+	if other.Code != http.StatusAccepted {
+		t.Fatalf("other branch: %d %s", other.Code, other.Body)
+	}
+	p, _ := h.store.GetProject(context.Background(), "my-app")
+	if ds, _ := h.store.ListDeployments(context.Background(), p.ID); len(ds) != 1 {
+		t.Fatalf("push to another branch must not deploy, got %d deployments", len(ds))
+	}
+	// A push to the linked branch deploys again.
+	ok := httptest.NewRecorder()
+	h.handler.ServeHTTP(ok, signedBody(t, "whsec", "push", push("main")))
+	if ok.Code != http.StatusAccepted {
+		t.Fatalf("push: %d %s", ok.Code, ok.Body)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if ds, _ := h.store.ListDeployments(context.Background(), p.ID); len(ds) == 2 && ds[0].Status == store.StatusRunning {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	ds, _ := h.store.ListDeployments(context.Background(), p.ID)
+	t.Fatalf("expected a second running deployment after the push, got %+v", ds)
 }
 
 func TestDatabaseNotConfigured(t *testing.T) {

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/cuixiaojun001/slipway/internal/detect"
+	"github.com/cuixiaojun001/slipway/internal/github"
 	"github.com/cuixiaojun001/slipway/internal/intake"
 	"github.com/cuixiaojun001/slipway/internal/naming"
 	"github.com/cuixiaojun001/slipway/internal/store"
@@ -26,6 +27,7 @@ const maxUploadSize = 200 << 20
 type Config struct {
 	Token      string
 	BaseDomain string
+	TLS        bool
 }
 
 // DeployRequest is one build-and-rollout run for a deployment.
@@ -51,6 +53,10 @@ type Server struct {
 	cfg      Config
 	deployer Deployer
 	db       DBProvisioner
+	github   *github.App
+
+	// cloneRepo is swappable so tests never touch the network.
+	cloneRepo func(ctx context.Context, url, branch, dest string) error
 
 	mu       sync.Mutex
 	logs     map[int64]*LogBuffer
@@ -58,7 +64,7 @@ type Server struct {
 }
 
 func New(st *store.Store, cfg Config, d Deployer, db DBProvisioner) *Server {
-	return &Server{
+	s := &Server{
 		store:    st,
 		cfg:      cfg,
 		deployer: d,
@@ -66,6 +72,8 @@ func New(st *store.Store, cfg Config, d Deployer, db DBProvisioner) *Server {
 		logs:     map[int64]*LogBuffer{},
 		inflight: map[int64]bool{},
 	}
+	s.SetGitHub(nil)
+	return s
 }
 
 func (s *Server) Handler() http.Handler {
@@ -85,6 +93,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /projects/{name}/env/{key}", s.auth(s.handleDeleteEnv))
 	mux.HandleFunc("GET /projects/{name}/deployments", s.auth(s.handleListDeployments))
 	mux.HandleFunc("GET /deployments", s.auth(s.handleRecentDeployments))
+	mux.HandleFunc("GET /github/status", s.auth(s.handleGitHubStatus))
+	mux.HandleFunc("POST /projects/{name}/repo", s.auth(s.handleLinkRepo))
+	mux.HandleFunc("DELETE /projects/{name}/repo", s.auth(s.handleUnlinkRepo))
+	mux.HandleFunc("POST /webhooks/github", s.handleGitHubWebhook)
 	mux.HandleFunc("GET /deployments/{id}", s.auth(s.handleGetDeployment))
 	mux.HandleFunc("GET /deployments/{id}/logs", s.auth(s.handleLogs))
 	mux.Handle("GET /", ui.Handler())
@@ -130,8 +142,11 @@ type projectView struct {
 	HasDB     bool   `json:"hasDatabase"`
 	CreatedAt string `json:"createdAt"`
 	// Facts about the newest deployment, so lists can show them without extra requests.
-	Framework string `json:"framework,omitempty"`
+	Framework  string `json:"framework,omitempty"`
 	DeployedAt string `json:"deployedAt,omitempty"`
+	Repo       string `json:"repo,omitempty"`
+	Branch     string `json:"branch,omitempty"`
+	AutoDeploy bool   `json:"autoDeploy"`
 }
 
 func (s *Server) hostFor(p *store.Project) string { return p.Name + "." + s.cfg.BaseDomain }
@@ -154,11 +169,14 @@ func (s *Server) projectView(ctx context.Context, p *store.Project) (projectView
 		status = ds[0].Status
 	}
 	v := projectView{
-		ID:        p.ID,
-		Name:      p.Name,
-		Host:      s.hostFor(p),
-		Status:    status,
-		CreatedAt: p.CreatedAt.UTC().Format(time.RFC3339),
+		ID:         p.ID,
+		Name:       p.Name,
+		Host:       s.hostFor(p),
+		Status:     status,
+		CreatedAt:  p.CreatedAt.UTC().Format(time.RFC3339),
+		Repo:       p.Repo,
+		Branch:     p.Branch,
+		AutoDeploy: p.AutoDeploy,
 	}
 	if len(ds) > 0 {
 		v.Framework = ds[0].Framework
@@ -299,6 +317,7 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	default:
 		var req struct {
 			GitURL string `json:"gitUrl"`
+			Branch string `json:"branch"`
 		}
 		if err := decodeJSON(w, r, &req); err != nil {
 			s.abortDeploy(w, dir, project.ID, http.StatusBadRequest, "%v", err)
@@ -308,14 +327,16 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 			s.abortDeploy(w, dir, project.ID, http.StatusBadRequest, "%v", err)
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
-		err := intake.FromGit(ctx, req.GitURL, dir)
-		cancel()
+		os.RemoveAll(dir)
+		d, logs, err := s.startGitDeployment(r.Context(), project, req.GitURL, req.Branch)
 		if err != nil {
-			s.abortDeploy(w, dir, project.ID, http.StatusBadGateway, "%v", err)
+			s.endDeploy(project.ID)
+			writeErr(w, http.StatusBadGateway, "%v", err)
 			return
 		}
-		source, gitURL = store.SourceGit, req.GitURL
+		_ = logs
+		writeJSON(w, http.StatusAccepted, newDeploymentView(d))
+		return
 	}
 
 	if err := intake.Normalize(dir); err != nil {
@@ -412,15 +433,15 @@ type deploymentView struct {
 	ID          int64  `json:"id"`
 	ProjectID   int64  `json:"projectId"`
 	ProjectName string `json:"projectName,omitempty"`
-	Status     string `json:"status"`
-	Source     string `json:"source"`
-	GitURL     string `json:"gitUrl,omitempty"`
-	Image      string `json:"image,omitempty"`
-	Framework  string `json:"framework"`
-	Error      string `json:"error,omitempty"`
-	CreatedAt  string `json:"createdAt"`
-	FinishedAt string `json:"finishedAt,omitempty"`
-	LogsURL    string `json:"logsUrl"`
+	Status      string `json:"status"`
+	Source      string `json:"source"`
+	GitURL      string `json:"gitUrl,omitempty"`
+	Image       string `json:"image,omitempty"`
+	Framework   string `json:"framework"`
+	Error       string `json:"error,omitempty"`
+	CreatedAt   string `json:"createdAt"`
+	FinishedAt  string `json:"finishedAt,omitempty"`
+	LogsURL     string `json:"logsUrl"`
 }
 
 func (s *Server) handleRecentDeployments(w http.ResponseWriter, r *http.Request) {

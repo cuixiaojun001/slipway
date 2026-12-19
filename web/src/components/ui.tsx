@@ -112,8 +112,8 @@ function Sidebar() {
         <a className="sidenav-item" href="https://github.com/cuixiaojun001/slipway" target="_blank" rel="noreferrer">
           <Icon.book /> Documentation <Icon.external size={12} className="muted" />
         </a>
-        <a className="sidenav-item" href="https://github.com/cuixiaojun001/slipway" target="_blank" rel="noreferrer">
-          <Icon.github /> GitHub <Icon.external size={12} className="muted" />
+        <a className="sidenav-item" href="/settings/github" onClick={(e) => { e.preventDefault(); navigate("/settings/github"); }}>
+          <Icon.github /> GitHub
         </a>
       </nav>
       <div className="sidebar-bottom">
@@ -126,13 +126,14 @@ function Sidebar() {
   );
 }
 
-export type Section = "overview" | "deployments" | "logs" | "env" | "database" | "danger";
+export type Section = "overview" | "deployments" | "logs" | "git" | "env" | "database" | "danger";
 
 export function ProjectNav({ active, onSelect, hasDeployments }: { active: Section; onSelect: (s: Section) => void; hasDeployments: boolean }) {
   const items: { id: Section; label: string; icon: ReactNode; disabled?: boolean }[] = [
     { id: "overview", label: "Overview", icon: <Icon.grid /> },
     { id: "deployments", label: "Deployments", icon: <Icon.list /> },
     { id: "logs", label: "Logs", icon: <Icon.terminal />, disabled: !hasDeployments },
+    { id: "git", label: "Git Repository", icon: <Icon.github /> },
     { id: "env", label: "Environment Variables", icon: <Icon.key /> },
     { id: "database", label: "Database", icon: <Icon.database /> },
     { id: "danger", label: "Danger Zone", icon: <Icon.trash /> },
@@ -191,6 +192,8 @@ export function DeployModal({
   const [name, setName] = useState(projectName ?? "");
   const [mode, setMode] = useState<"upload" | "git">("upload");
   const [repoUrl, setRepoUrl] = useState("");
+  const [github, setGithub] = useState<import("../api").GitHubStatus | null>(null);
+  const [branch, setBranch] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -200,8 +203,12 @@ export function DeployModal({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", onKey);
+    api.githubStatus().then(setGithub).catch(() => {});
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
+
+  const githubRepos = (github?.installations ?? []).flatMap((i) => i.repositories.map((r) => ({ ...r, account: i.account })));
+  const repoOptions = github?.configured ? githubRepos : [];
 
   const repoName = repoUrl.replace(/\/+$/, "").split(/[/:]/).pop()?.replace(/\.git$/i, "") ?? "";
 
@@ -226,7 +233,7 @@ export function DeployModal({
       } catch (err) {
         if (!(err instanceof ApiError && err.status === 409)) throw err;
       }
-      const deployment = mode === "git" ? await api.deployRepo(target, repoUrl.trim()) : await api.deploy(target, file!);
+      const deployment = mode === "git" ? await api.deployRepo(target, repoUrl.trim(), branch.trim()) : await api.deploy(target, file!);
       onDeployed(target, deployment);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -248,7 +255,9 @@ export function DeployModal({
         <p className="muted">
           {mode === "upload"
             ? "Drop a zip of your app, for example an export from Bolt or Lovable, or anything with an index.html, package.json or requirements.txt."
-            : "Public repository only for now: Slipway clones the default branch and builds it like an upload. Private repositories and deploy-on-push are on the roadmap."}
+            : repoOptions.length > 0
+              ? "Pick a repository the Slipway GitHub App is installed on. Private repositories work; link it on the project page to enable deploy on push."
+              : "Public repository for now: Slipway clones it and builds it like an upload. Connect the GitHub App under GitHub in the sidebar to deploy private repositories and enable deploy on push."}
         </p>
         {!projectName && (
           <label className="field">
@@ -256,10 +265,25 @@ export function DeployModal({
             <input value={name} onChange={(e) => setName(e.target.value)} placeholder={mode === "git" ? "my-app (defaults to the repository name)" : "my-app (defaults to the file name)"} />
           </label>
         )}
-        {mode === "git" && (
+        {mode === "git" && repoOptions.length > 0 && (
+          <label className="field">
+            <span>Repository</span>
+            <select className="mono" value={repoUrl} onChange={(e) => { setRepoUrl(e.target.value); setBranch(repoOptions.find((r) => "https://github.com/" + r.fullName === e.target.value)?.defaultBranch ?? ""); }}>
+              <option value="">Choose a repository you installed the app on</option>
+              {repoOptions.map((r) => <option key={r.fullName} value={"https://github.com/" + r.fullName}>{r.account}/{r.fullName}{r.private ? " · private" : ""}</option>)}
+            </select>
+          </label>
+        )}
+        {mode === "git" && repoOptions.length === 0 && (
           <label className="field">
             <span>Repository URL</span>
             <input className="mono" value={repoUrl} onChange={(e) => setRepoUrl(e.target.value)} placeholder="https://github.com/you/your-app" />
+          </label>
+        )}
+        {mode === "git" && repoOptions.length > 0 && (
+          <label className="field">
+            <span>Branch <span className="muted">(defaults to the repository default)</span></span>
+            <input className="mono" value={branch} onChange={(e) => setBranch(e.target.value)} placeholder="main" />
           </label>
         )}
         {mode === "upload" && (

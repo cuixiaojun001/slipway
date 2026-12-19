@@ -24,6 +24,9 @@ spec:
                 name: slipway-config
             - secretRef:
                 name: slipway-secrets
+            - secretRef:
+                name: slipway-github
+                optional: true
           readinessProbe:
             httpGet:
               path: /healthz

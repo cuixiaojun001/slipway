@@ -184,11 +184,57 @@ func ValidateGitURL(raw string) error {
 	return nil
 }
 
+// GitOptions controls an authenticated, branch-specific shallow clone.
+type GitOptions struct {
+	Token  string // installation token for private repositories; embedded in the URL, never logged
+	Branch string // empty selects the default branch
+}
+
 // FromGit shallow-clones raw into dest and drops the .git directory.
-func FromGit(ctx context.Context, raw string, dest string) error {
-	cmd := exec.CommandContext(ctx, "git", "clone", "--quiet", "--depth", "1", raw, dest)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("git clone: %v: %s", err, strings.TrimSpace(string(out)))
+func FromGit(ctx context.Context, raw string, dest string, opts GitOptions) error {
+	args := []string{"clone", "--quiet", "--depth", "1"}
+	if opts.Branch != "" {
+		args = append(args, "--branch", opts.Branch)
+	}
+	if opts.Token != "" {
+		raw = withToken(raw, opts.Token)
+	}
+	args = append(args, raw, dest)
+	cmd := exec.CommandContext(ctx, "git", args...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if opts.Token != "" {
+			msg = strings.ReplaceAll(msg, opts.Token, "***")
+		}
+		if len(msg) > 400 {
+			msg = msg[:400]
+		}
+		return fmt.Errorf("git clone: %v: %s", err, msg)
 	}
 	return os.RemoveAll(filepath.Join(dest, ".git"))
+}
+
+// withToken turns an https clone URL into an authenticated one for GitHub.
+func withToken(raw, token string) string {
+	if !strings.HasPrefix(raw, "https://") {
+		return raw
+	}
+	if strings.Contains(raw, "@") {
+		return raw
+	}
+	return "https://x-access-token:" + token + "@" + strings.TrimPrefix(raw, "https://")
+}
+
+// RepoFullName extracts "owner/name" from a GitHub clone or web URL; "" if it is not one.
+func RepoFullName(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host != "github.com" && u.Host != "www.github.com" {
+		return ""
+	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	if len(parts) < 2 {
+		return ""
+	}
+	return parts[0] + "/" + strings.TrimSuffix(parts[1], ".git")
 }

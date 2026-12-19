@@ -51,6 +51,12 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	for _, c := range [][3]string{{"projects", "repo", "TEXT NOT NULL DEFAULT ''"}, {"projects", "auto_deploy", "INTEGER NOT NULL DEFAULT 0"}, {"projects", "branch", "TEXT NOT NULL DEFAULT ''"}} {
+		if err := addColumnIfMissing(ctx, db, c[0], c[1], c[2]); err != nil {
+			db.Close()
+			return nil, err
+		}
+	}
 	return &Store{db: db}, nil
 }
 
@@ -103,21 +109,40 @@ func parseTime(s string) time.Time {
 }
 
 type Project struct {
-	ID        int64
-	Name      string
-	CreatedAt time.Time
+	ID         int64
+	Name       string
+	Repo       string // linked GitHub repository as owner/name, empty when none
+	Branch     string // branch to build for linked repositories; empty means the default branch
+	AutoDeploy bool
+	CreatedAt  time.Time
 }
 
-const projectCols = `id, name, created_at`
+const projectCols = `id, name, repo, branch, auto_deploy, created_at`
 
 func scanProject(row scanner) (*Project, error) {
 	var p Project
 	var created string
-	if err := row.Scan(&p.ID, &p.Name, &created); err != nil {
+	var auto int
+	if err := row.Scan(&p.ID, &p.Name, &p.Repo, &p.Branch, &auto, &created); err != nil {
 		return nil, mapErr(err)
 	}
+	p.AutoDeploy = auto != 0
 	p.CreatedAt = parseTime(created)
 	return &p, nil
+}
+
+// SetProjectRepo links (or with an empty repo, unlinks) a GitHub repository.
+func (s *Store) SetProjectRepo(ctx context.Context, id int64, repo, branch string, autoDeploy bool) error {
+	if repo == "" {
+		branch, autoDeploy = "", false
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE projects SET repo = ?, branch = ?, auto_deploy = ? WHERE id = ?`, repo, branch, autoDeploy, id)
+	return err
+}
+
+// FindProjectByRepo returns the project linked to a GitHub repository, if any.
+func (s *Store) FindProjectByRepo(ctx context.Context, repo string) (*Project, error) {
+	return scanProject(s.db.QueryRowContext(ctx, `SELECT `+projectCols+` FROM projects WHERE repo = ? COLLATE NOCASE`, repo))
 }
 
 func (s *Store) CreateProject(ctx context.Context, name string) (*Project, error) {
