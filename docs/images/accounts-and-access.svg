@@ -1,0 +1,253 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 580" width="1400" height="580" role="img" aria-labelledby="acc-title acc-desc">
+  <title id="acc-title">Sign in and project access in Slipway</title>
+  <desc id="acc-desc">Left: browser sign-in through Dex ends with a session cookie; the CLI logs in with a device code typed into the dashboard and receives a personal token. Right: a matrix of site admin, project admin, member and outsider against see project, deploy, change settings and delete.</desc>
+
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#555"/>
+    </marker>
+    <marker id="arrowBlue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#5aa9ff"/>
+    </marker>
+
+    <symbol id="i-globe" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="10"/>
+      <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/>
+      <path d="M2 12h20"/>
+    </symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24">
+      <path d="m4 17 6-6-6-6"/>
+      <path d="M12 19h7"/>
+    </symbol>
+    <symbol id="i-server" viewBox="0 0 24 24">
+      <rect width="20" height="8" x="2" y="2" rx="2"/>
+      <rect width="20" height="8" x="2" y="14" rx="2"/>
+      <line x1="6" x2="6.01" y1="6" y2="6"/>
+      <line x1="6" x2="6.01" y1="18" y2="18"/>
+    </symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24">
+      <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>
+      <path d="m9 12 2 2 4-4"/>
+    </symbol>
+    <symbol id="i-key" viewBox="0 0 24 24">
+      <path d="m21 2-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0 3 3L22 7l-3-3m-3.5 3.5L19 4"/>
+    </symbol>
+    <symbol id="i-box" viewBox="0 0 24 24">
+      <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/>
+      <path d="m3.3 7 8.7 5 8.7-5"/>
+      <path d="M12 22V12"/>
+    </symbol>
+    <symbol id="i-users" viewBox="0 0 24 24">
+      <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/>
+      <circle cx="9" cy="7" r="4"/>
+      <path d="M22 21v-2a4 4 0 0 0-3-3.87"/>
+      <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+    </symbol>
+  </defs>
+
+  <style>
+    text { font-family: Inter, -apple-system, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif; fill: #ededed; }
+    .title { font-size: 20px; font-weight: 600; }
+    .sub { font-size: 13px; fill: #8a8a8a; }
+    .ptitle { font-size: 14px; font-weight: 600; }
+    .psub { font-size: 12px; fill: #8a8a8a; }
+    .stitle { font-size: 13px; font-weight: 600; }
+    .aname { font-size: 12.5px; font-weight: 600; }
+    .cap { font-size: 12px; fill: #ededed; stroke: #0d0d0d; stroke-width: 5px; paint-order: stroke; stroke-linejoin: round; }
+    .cap2 { font-size: 12px; fill: #8a8a8a; stroke: #0d0d0d; stroke-width: 5px; paint-order: stroke; stroke-linejoin: round; }
+    .ctitle { font-size: 12.5px; font-weight: 600; }
+    .csub { font-size: 11.5px; fill: #8a8a8a; }
+    .th { font-size: 12px; fill: #8a8a8a; }
+    .rname { font-size: 13px; font-weight: 600; }
+    .rsub { font-size: 11.5px; fill: #8a8a8a; }
+    .note { font-size: 12px; fill: #8a8a8a; }
+    .cookie { font-size: 11px; font-weight: 500; fill: #5aa9ff; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; fill: #ededed; }
+    .icon { fill: none; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+    .box { fill: #0f0f0f; stroke: #262626; stroke-width: 1; }
+    .panel { fill: #0d0d0d; stroke: #262626; stroke-width: 1; }
+    .arrow { fill: none; stroke: #555; stroke-width: 1.25; marker-end: url(#arrow); }
+    .ret { fill: none; stroke: #555; stroke-width: 1.25; stroke-dasharray: 4 4; marker-end: url(#arrow); }
+    .life { stroke: #262626; stroke-width: 1; stroke-dasharray: 3 4; }
+    .sep { stroke: #262626; stroke-width: 1; }
+    .ok { fill: none; stroke: #45a557; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    .no { fill: none; stroke: #555; stroke-width: 2; stroke-linecap: round; }
+    .clock { fill: none; stroke: #f5a623; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+  </style>
+
+  <rect width="1400" height="580" fill="#0a0a0a"/>
+
+  <g id="header">
+    <text x="48" y="62" class="title">Sign in and project access</text>
+    <text x="48" y="88" class="sub">Accounts live in Dex, roles live in Slipway. Every project is private until an admin shares it.</text>
+  </g>
+
+  <!-- ============ Left: Sign in ============ -->
+  <g id="sign-in">
+    <rect x="48" y="118" width="632" height="422" rx="16" class="panel"/>
+    <text x="68" y="148" class="ptitle">Sign in</text>
+    <text x="660" y="148" class="psub" text-anchor="end">browser session or personal token</text>
+
+    <!-- actors -->
+    <g id="actor-browser">
+      <rect x="104" y="170" width="120" height="40" rx="10" class="box"/>
+      <use href="#i-globe" x="116" y="181" width="18" height="18" class="icon" stroke="#ededed"/>
+      <text x="142" y="195" class="aname">Browser</text>
+    </g>
+    <g id="actor-server">
+      <rect x="304" y="170" width="120" height="40" rx="10" class="box"/>
+      <use href="#i-server" x="316" y="181" width="18" height="18" class="icon" stroke="#b48cff"/>
+      <text x="342" y="195" class="aname">slipway server</text>
+    </g>
+    <g id="actor-dex">
+      <rect x="504" y="170" width="120" height="40" rx="10" class="box"/>
+      <use href="#i-shield" x="516" y="181" width="18" height="18" class="icon" stroke="#5aa9ff"/>
+      <text x="542" y="195" class="aname">Dex</text>
+    </g>
+
+    <!-- lifelines -->
+    <line x1="164" y1="210" x2="164" y2="408" class="life"/>
+    <line x1="364" y1="210" x2="364" y2="408" class="life"/>
+    <line x1="564" y1="210" x2="564" y2="408" class="life"/>
+
+    <!-- messages -->
+    <g id="msg-1">
+      <path class="arrow" d="M164 236 H360"/>
+      <text x="264" y="228" class="cap" text-anchor="middle">opens the dashboard</text>
+    </g>
+    <g id="msg-2">
+      <path class="ret" d="M364 268 H168"/>
+      <text x="264" y="260" class="cap2" text-anchor="middle">redirects to Dex</text>
+    </g>
+    <g id="msg-3">
+      <path class="arrow" d="M164 300 H560"/>
+      <text x="364" y="292" class="cap" text-anchor="middle">signs in: email + password, or GitHub</text>
+    </g>
+    <g id="msg-4">
+      <path class="ret" d="M564 332 H368"/>
+      <text x="464" y="324" class="cap2" text-anchor="middle">back with a one-time code</text>
+    </g>
+    <g id="msg-5">
+      <path class="ret" d="M364 364 H560"/>
+      <text x="464" y="356" class="cap2" text-anchor="middle">exchanges the code for the email</text>
+    </g>
+    <g id="msg-6">
+      <path d="M364 396 H168" fill="none" stroke="#5aa9ff" stroke-width="1.25" marker-end="url(#arrowBlue)"/>
+      <text x="264" y="388" class="cap" text-anchor="middle">sets a session cookie</text>
+      <rect x="176" y="404" width="104" height="20" rx="10" fill="rgba(90,169,255,0.12)" stroke="rgba(90,169,255,0.4)"/>
+      <text x="228" y="418" class="cookie" text-anchor="middle">session cookie</text>
+    </g>
+
+    <!-- CLI device code -->
+    <text x="68" y="458" class="stitle">CLI login: device code</text>
+    <text x="660" y="458" class="psub" text-anchor="end">no password in the terminal</text>
+
+    <g id="cli-1">
+      <rect x="68" y="472" width="176" height="48" rx="10" class="box"/>
+      <use href="#i-terminal" x="82" y="488" width="16" height="16" class="icon" stroke="#5aa9ff"/>
+      <text x="106" y="492" class="ctitle">slipway login</text>
+      <text x="106" y="510" class="csub">asks for a device code</text>
+    </g>
+    <path class="arrow" d="M244 496 H262"/>
+    <g id="cli-2">
+      <rect x="264" y="472" width="176" height="48" rx="10" class="box"/>
+      <text x="278" y="492" class="ctitle mono" style="font-weight:600">XXXX-XXXX</text>
+      <text x="278" y="510" class="csub">enter it at /device</text>
+    </g>
+    <path class="arrow" d="M440 496 H458"/>
+    <g id="cli-3">
+      <rect x="460" y="472" width="176" height="48" rx="10" class="box"/>
+      <use href="#i-key" x="474" y="488" width="16" height="16" class="icon" stroke="#5aa9ff"/>
+      <text x="498" y="492" class="ctitle">personal token</text>
+      <text x="498" y="510" class="csub">CLI and MCP use it</text>
+    </g>
+  </g>
+
+  <!-- ============ Right: Project access ============ -->
+  <g id="project-access">
+    <rect x="720" y="118" width="632" height="422" rx="16" class="panel"/>
+    <text x="740" y="148" class="ptitle">Project access</text>
+    <text x="1332" y="148" class="psub" text-anchor="end">private by default</text>
+
+    <!-- matrix -->
+    <g id="matrix">
+      <text x="954" y="198" class="th" text-anchor="middle">See project</text>
+      <text x="1062" y="198" class="th" text-anchor="middle">Deploy</text>
+      <text x="1170" y="198" class="th" text-anchor="middle">Change settings</text>
+      <text x="1278" y="198" class="th" text-anchor="middle">Delete</text>
+      <line x1="740" y1="212" x2="1332" y2="212" class="sep"/>
+
+      <g id="row-site-admin">
+        <text x="740" y="233" class="rname">Site admin</text>
+        <text x="740" y="251" class="rsub">sees every project</text>
+        <path class="ok" d="M950 236 l3 3 6-6"/>
+        <path class="ok" d="M1058 236 l3 3 6-6"/>
+        <path class="ok" d="M1166 236 l3 3 6-6"/>
+        <path class="ok" d="M1274 236 l3 3 6-6"/>
+      </g>
+      <line x1="740" y1="260" x2="1332" y2="260" class="sep"/>
+
+      <g id="row-project-admin">
+        <text x="740" y="281" class="rname">Project admin</text>
+        <text x="740" y="299" class="rsub">created it, or was promoted</text>
+        <path class="ok" d="M950 284 l3 3 6-6"/>
+        <path class="ok" d="M1058 284 l3 3 6-6"/>
+        <path class="ok" d="M1166 284 l3 3 6-6"/>
+        <path class="ok" d="M1274 284 l3 3 6-6"/>
+      </g>
+      <line x1="740" y1="308" x2="1332" y2="308" class="sep"/>
+
+      <g id="row-member">
+        <text x="740" y="329" class="rname">Member</text>
+        <text x="740" y="347" class="rsub">added on the Access page</text>
+        <path class="ok" d="M950 332 l3 3 6-6"/>
+        <path class="ok" d="M1058 332 l3 3 6-6"/>
+        <path class="no" d="M1166.5 328.5 l7 7 M1173.5 328.5 l-7 7"/>
+        <path class="no" d="M1274.5 328.5 l7 7 M1281.5 328.5 l-7 7"/>
+      </g>
+      <line x1="740" y1="356" x2="1332" y2="356" class="sep"/>
+
+      <g id="row-outsider">
+        <text x="740" y="377" class="rname">Outsider</text>
+        <text x="740" y="395" class="rsub">not a member</text>
+        <path class="no" d="M950.5 376.5 l7 7 M957.5 376.5 l-7 7"/>
+        <path class="no" d="M1058.5 376.5 l7 7 M1065.5 376.5 l-7 7"/>
+        <path class="no" d="M1166.5 376.5 l7 7 M1173.5 376.5 l-7 7"/>
+        <path class="no" d="M1274.5 376.5 l7 7 M1281.5 376.5 l-7 7"/>
+      </g>
+      <line x1="740" y1="404" x2="1332" y2="404" class="sep"/>
+    </g>
+
+    <!-- clock note -->
+    <g id="queue-note">
+      <circle cx="746" cy="428" r="5.5" class="clock"/>
+      <path d="M746 425 v3.2 l2.2 1.2" class="clock"/>
+      <text x="760" y="432" class="note">One deployment runs per project at a time; a second request is rejected.</text>
+    </g>
+
+    <!-- sharing flow -->
+    <text x="740" y="458" class="stitle">Sharing a project</text>
+    <text x="1332" y="458" class="psub" text-anchor="end">admins manage members</text>
+
+    <g id="share-1">
+      <rect x="740" y="472" width="176" height="48" rx="10" class="box"/>
+      <use href="#i-box" x="754" y="488" width="16" height="16" class="icon" stroke="#b48cff"/>
+      <text x="778" y="492" class="ctitle">Create a project</text>
+      <text x="778" y="510" class="csub">you become its admin</text>
+    </g>
+    <path class="arrow" d="M916 496 H934"/>
+    <g id="share-2">
+      <rect x="936" y="472" width="176" height="48" rx="10" class="box"/>
+      <use href="#i-users" x="950" y="488" width="16" height="16" class="icon" stroke="#b48cff"/>
+      <text x="974" y="492" class="ctitle">Access page</text>
+      <text x="974" y="510" class="csub">add members by email</text>
+    </g>
+    <path class="arrow" d="M1112 496 H1130"/>
+    <g id="share-3">
+      <rect x="1132" y="472" width="176" height="48" rx="10" class="box"/>
+      <use href="#i-shield" x="1146" y="488" width="16" height="16" class="icon" stroke="#b48cff"/>
+      <text x="1170" y="492" class="ctitle">Pick a role</text>
+      <text x="1170" y="510" class="csub">admin or member</text>
+    </g>
+  </g>
+</svg>

@@ -3,6 +3,7 @@ package main
 import (
 	"archive/tar"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,8 +11,10 @@ import (
 	"mime/multipart"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
@@ -28,14 +31,25 @@ const maxUploadFile = 100 << 20
 
 var deployCmd = &cobra.Command{
 	Use:   "deploy [dir]",
-	Short: "Build and roll out a directory (default: current directory) or a public Git repository",
-	Args:  cobra.MaximumNArgs(1),
-	RunE:  runDeploy,
+	Short: "Build your project and put it online",
+	Long: `Build your project and put it online.
+The project folder (default: the current folder) is uploaded, built on the server and
+started at a web address. Use --repo to deploy a public Git repository instead.`,
+	Example: "  slipway deploy\n  slipway deploy ./my-app\n  slipway deploy --repo https://github.com/you/your-app",
+	Aliases: []string{"up"},
+	Args:    cobra.MaximumNArgs(1),
+	RunE:    runDeploy,
 }
 
 func init() {
 	deployCmd.Flags().StringVar(&repoFlag, "repo", "", "public Git repository to deploy instead of a local directory")
 	deployCmd.Flags().StringVar(&nameFlag, "name", "", "project name (defaults to the directory name)")
+}
+
+// interruptContext returns a context that Ctrl-C cancels, so a deploy can stop waiting
+// and explain what happens next instead of being killed.
+func interruptContext() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 }
 
 func runDeploy(cmd *cobra.Command, args []string) error {
@@ -44,6 +58,9 @@ func runDeploy(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	c := newClient(cfg)
+	ctx, stop := interruptContext()
+	defer stop()
+	out := cmd.OutOrStdout()
 
 	dir := "."
 	if len(args) == 1 {
@@ -67,12 +84,15 @@ func runDeploy(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	disp := newDeployDisplay(out, 0)
 	var d deployment
 	if repoFlag != "" {
+		disp.announce(fmt.Sprintf("Fetching %s…", repoFlag))
 		if err := c.json(http.MethodPost, "/projects/"+name+"/deploy", map[string]string{"gitUrl": repoFlag}, &d); err != nil {
 			return err
 		}
 	} else {
+		disp.announce(fmt.Sprintf("Uploading %s…", name))
 		archive, err := packTarGZ(dir)
 		if err != nil {
 			return err
@@ -83,17 +103,22 @@ func runDeploy(cmd *cobra.Command, args []string) error {
 			return err
 		}
 		defer f.Close()
-		if d, err = uploadSource(c, name, f); err != nil {
+		if d, err = uploadSource(ctx, c, name, f); err != nil {
+			if ctx.Err() != nil {
+				fmt.Fprintf(out, "\nStopped before the upload finished. Run `slipway status` to see whether a deployment was started.\n")
+				return errInterrupted
+			}
 			return err
 		}
 	}
 
-	fmt.Printf("deploying %s (deployment %d)\n", name, d.ID)
-	return followDeployment(c, p, d)
+	// The deployment id only exists once the server has accepted the source.
+	disp.id = d.ID
+	return followDeployment(ctx, c, p, d, disp)
 }
 
 // uploadSource streams a tar.gz to the server as the multipart "source" field.
-func uploadSource(c *client, name string, r io.Reader) (deployment, error) {
+func uploadSource(ctx context.Context, c *client, name string, r io.Reader) (deployment, error) {
 	var d deployment
 	pr, pw := io.Pipe()
 	mw := multipart.NewWriter(pw)
@@ -107,7 +132,7 @@ func uploadSource(c *client, name string, r io.Reader) (deployment, error) {
 		}
 		pw.CloseWithError(err)
 	}()
-	resp, err := c.do(http.MethodPost, "/projects/"+name+"/deploy", mw.FormDataContentType(), pr)
+	resp, err := c.doWithContext(ctx, http.MethodPost, "/projects/"+name+"/deploy", mw.FormDataContentType(), pr)
 	if err != nil {
 		return d, err
 	}

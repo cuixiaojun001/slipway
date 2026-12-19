@@ -1,0 +1,25 @@
+# Applies to every image built from the repository root (Dockerfile and
+# Dockerfile.all-in-one). Keep out what no image needs: the server image only uses
+# go.mod, go.sum, cmd/, internal/ and web/; the all-in-one image also copies
+# install/, addon/ and docker/.
+.git
+.github
+.claude
+.DS_Store
+bin/
+*.db
+*.db-*
+Makefile
+*.md
+
+# Not used by any image.
+docs/
+examples/
+hack/
+
+# The web stage installs its own node_modules; a host copy may be for another platform.
+web/node_modules/
+# The web stage builds dist/ and the build stage copies it over, so the local build
+# output is not needed. Keep the placeholder so the embed always has a file.
+web/dist/*
+!web/dist/.gitkeep

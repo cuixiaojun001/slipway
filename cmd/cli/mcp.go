@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -16,10 +15,11 @@ import (
 
 var mcpCmd = &cobra.Command{
 	Use:   "mcp",
-	Short: "Serve Slipway to AI agents over the Model Context Protocol (stdio)",
-	Long: `Serve Slipway to AI agents over the Model Context Protocol on stdin/stdout.
+	Short: "Let AI assistants such as Claude Code deploy with Slipway",
+	Long: `Let AI assistants such as Claude Code deploy with Slipway.
+This runs Slipway as a Model Context Protocol server that the assistant talks to.
 
-Configure it in an MCP client, for example Claude Code:
+Add it to Claude Code with:
 
   claude mcp add slipway -- slipway mcp`,
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -241,7 +241,7 @@ func startDeploy(c *client, dir, repo, name string) (*project, deployment, error
 		return nil, d, err
 	}
 	defer f.Close()
-	d, err = uploadSource(c, name, f)
+	d, err = uploadSource(context.Background(), c, name, f)
 	return p, d, err
 }
 
@@ -270,47 +270,13 @@ func tail(s string, n int) string {
 
 // streamLogsTo writes an SSE log stream to w until the deployment log ends.
 func streamLogsTo(ctx context.Context, c *client, path string, w io.Writer) error {
-	resp, err := c.do(http.MethodGet, path, "", nil)
+	resp, err := c.doWithContext(ctx, http.MethodGet, path, "", nil)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
-	buf := make([]byte, 32*1024)
-	var line []byte
-	for {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		n, err := resp.Body.Read(buf)
-		line = append(line, buf[:n]...)
-		for {
-			i := bytes.IndexByte(line, '\n')
-			if i < 0 {
-				break
-			}
-			raw := strings.TrimRight(string(line[:i]), "\r")
-			line = line[i+1:]
-			if raw == "event: end" {
-				return nil
-			}
-			if strings.HasPrefix(raw, "data: ") {
-				fmt.Fprintln(w, strings.TrimPrefix(raw, "data: "))
-			}
-		}
-		if err != nil {
-			if err == io.EOF {
-				return nil
-			}
-			return err
-		}
-	}
-}
-
-func bytesIndex(b []byte, c byte) int {
-	for i, x := range b {
-		if x == c {
-			return i
-		}
-	}
-	return -1
+	return readSSE(resp.Body, func(line string) error {
+		_, err := fmt.Fprintln(w, line)
+		return err
+	})
 }

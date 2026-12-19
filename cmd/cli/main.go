@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -44,15 +46,21 @@ type deployment struct {
 var version = "dev"
 
 var rootCmd = &cobra.Command{
-	Use:          "slipway",
-	Short:        "Ship AI-coded apps from the command line",
-	SilenceUsage: true,
+	Use:   "slipway",
+	Short: "Put your app online from the command line",
+	Long: `Slipway puts your app online: it builds your project folder on your own server and
+gives it a web address. Sign in with ` + "`slipway login <server-url>`" + `, then run ` + "`slipway deploy`" + ` inside the project.`,
+	// Errors are printed by main, which also knows the ones already explained on screen.
+	SilenceUsage:  true,
+	SilenceErrors: true,
 }
 
 var versionCmd = &cobra.Command{
-	Use:   "version",
-	Short: "Print the CLI version",
-	Run:   func(cmd *cobra.Command, args []string) { fmt.Println("slipway " + version) },
+	Use:     "version",
+	Short:   "Print the version of the Slipway tool installed on this computer",
+	Args:    cobra.NoArgs,
+	Example: "  slipway version",
+	Run:     func(cmd *cobra.Command, args []string) { fmt.Println("slipway " + version) },
 }
 
 func init() {
@@ -61,7 +69,15 @@ func init() {
 
 func main() {
 	if err := rootCmd.Execute(); err != nil {
-		os.Exit(1)
+		switch {
+		case errors.Is(err, errInterrupted):
+			os.Exit(130)
+		case errors.Is(err, errReported):
+			os.Exit(1)
+		default:
+			fmt.Fprintln(os.Stderr, "Error:", err)
+			os.Exit(1)
+		}
 	}
 }
 
@@ -80,10 +96,10 @@ func loadConfig() (config, error) {
 	var cfg config
 	b, err := os.ReadFile(configPath())
 	if err != nil {
-		return cfg, errors.New("not logged in; run: slipway login <server-url> --token <token>")
+		return cfg, errors.New("not logged in yet. Run `slipway login <server-url>` to sign in")
 	}
 	if err := json.Unmarshal(b, &cfg); err != nil || cfg.ServerURL == "" || cfg.Token == "" {
-		return cfg, fmt.Errorf("invalid config %s; run slipway login again", configPath())
+		return cfg, fmt.Errorf("the saved login in %s is not valid; run `slipway login <server-url>` again", configPath())
 	}
 	return cfg, nil
 }
@@ -97,6 +113,8 @@ func saveConfig(cfg config) error {
 	return os.WriteFile(path, b, 0o600)
 }
 
+// apiError is a request the server rejected. msg is the server's explanation, or a
+// description of the request when it gave none.
 type apiError struct {
 	status int
 	msg    string
@@ -116,8 +134,8 @@ func newClient(cfg config) *client {
 	return &client{base: strings.TrimRight(cfg.ServerURL, "/"), token: cfg.Token, http: &http.Client{}}
 }
 
-func (c *client) do(method, path, contentType string, body io.Reader) (*http.Response, error) {
-	req, err := http.NewRequest(method, c.base+path, body)
+func (c *client) doWithContext(ctx context.Context, method, path, contentType string, body io.Reader) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
 	if err != nil {
 		return nil, err
 	}
@@ -136,16 +154,33 @@ func (c *client) do(method, path, contentType string, body io.Reader) (*http.Res
 			Error string `json:"error"`
 		}
 		_ = json.Unmarshal(b, &e)
-		msg := e.Error
+		msg := strings.TrimSpace(e.Error)
 		if msg == "" {
-			msg = strings.TrimSpace(string(b))
+			// A short plain-text body is worth showing; an HTML error page is not.
+			msg = firstLine(string(b))
+			if strings.HasPrefix(msg, "<") || len(msg) > 300 {
+				msg = ""
+			}
 		}
-		return nil, &apiError{status: resp.StatusCode, msg: fmt.Sprintf("%s %s: %s (%d)", method, path, msg, resp.StatusCode)}
+		if msg == "" {
+			msg = fmt.Sprintf("the server rejected %s %s with status %d", method, path, resp.StatusCode)
+		}
+		return nil, &apiError{status: resp.StatusCode, msg: msg}
 	}
 	return resp, nil
 }
 
+// firstLine keeps the start of a message, dropping any further lines and surrounding space.
+func firstLine(s string) string {
+	s, _, _ = strings.Cut(s, "\n")
+	return strings.TrimSpace(s)
+}
+
 func (c *client) json(method, path string, in, out any) error {
+	return c.jsonWithContext(context.Background(), method, path, in, out)
+}
+
+func (c *client) jsonWithContext(ctx context.Context, method, path string, in, out any) error {
 	var body io.Reader
 	ct := ""
 	if in != nil {
@@ -155,7 +190,7 @@ func (c *client) json(method, path string, in, out any) error {
 		}
 		body, ct = bytes.NewReader(b), "application/json"
 	}
-	resp, err := c.do(method, path, ct, body)
+	resp, err := c.doWithContext(ctx, method, path, ct, body)
 	if err != nil {
 		return err
 	}
@@ -178,7 +213,7 @@ func (c *client) ensureProject(name string) (*project, error) {
 		if err := c.json(http.MethodPost, "/projects", map[string]string{"name": name}, &p); err != nil {
 			return nil, err
 		}
-		fmt.Printf("created project %s\n", name)
+		fmt.Printf("Created project %s.\n", name)
 		return &p, nil
 	}
 	return nil, err
@@ -216,61 +251,6 @@ func sanitizeName(dir string) string {
 	return name
 }
 
-// followDeployment streams a deployment's log until it ends and reports the outcome.
-func followDeployment(c *client, p *project, d deployment) error {
-	if err := streamLogs(c, d.LogsURL); err != nil {
-		return err
-	}
-	if err := c.json(http.MethodGet, fmt.Sprintf("/deployments/%d", d.ID), nil, &d); err != nil {
-		return err
-	}
-	if d.Status != "running" {
-		return fmt.Errorf("deployment %d %s: %s", d.ID, d.Status, d.Error)
-	}
-	fmt.Printf("\nlive at %s\n", p.URL)
-	return nil
-}
-
-func streamLogs(c *client, path string) error {
-	resp, err := c.do(http.MethodGet, path, "", nil)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	buf := make([]byte, 64*1024)
-	var line []byte
-	read := func() ([]byte, error) {
-		for {
-			n, err := resp.Body.Read(buf)
-			line = append(line, buf[:n]...)
-			if i := bytes.IndexByte(line, '\n'); i >= 0 {
-				out := append([]byte(nil), line[:i]...)
-				line = line[i+1:]
-				return out, nil
-			}
-			if err != nil {
-				return nil, err
-			}
-		}
-	}
-	for {
-		raw, err := read()
-		if err != nil {
-			if err == io.EOF {
-				return nil
-			}
-			return err
-		}
-		s := strings.TrimRight(string(raw), "\r")
-		switch {
-		case s == "event: end":
-			return nil
-		case strings.HasPrefix(s, "data: "):
-			fmt.Println(strings.TrimPrefix(s, "data: "))
-		}
-	}
-}
-
 var (
 	tokenFlag string
 	repoFlag  string
@@ -281,8 +261,11 @@ var (
 
 var loginCmd = &cobra.Command{
 	Use:   "login <server-url> [--token <token>]",
-	Short: "Sign in with your Slipway account (opens the dashboard) or a personal token",
-	Args:  cobra.ExactArgs(1),
+	Short: "Sign in to a Slipway server",
+	Long: `Sign in to a Slipway server.
+Without --token this opens your browser to approve a short code; with --token it saves a personal token instead.`,
+	Example: "  slipway login https://api.example.com\n  slipway login https://api.example.com --token <token>",
+	Args:    cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		serverURL := strings.TrimRight(args[0], "/")
 		if tokenFlag != "" {
@@ -295,7 +278,7 @@ var loginCmd = &cobra.Command{
 			if err := saveConfig(cfg); err != nil {
 				return err
 			}
-			fmt.Printf("logged in to %s with a token\n", serverURL)
+			fmt.Printf("Logged in to %s with a token.\n", serverURL)
 			return nil
 		}
 		c := &client{base: serverURL, http: &http.Client{}}
@@ -309,7 +292,7 @@ var loginCmd = &cobra.Command{
 		if err := c.json(http.MethodPost, "/auth/device/start", struct{}{}, &start); err != nil {
 			ae := &apiError{}
 			if errors.As(err, &ae) && ae.status == http.StatusNotImplemented {
-				return fmt.Errorf("%s uses token authentication: run slipway login %s --token <token>", serverURL, serverURL)
+				return fmt.Errorf("this server only accepts personal tokens; run `slipway login %s --token <token>`", serverURL)
 			}
 			return err
 		}
@@ -327,7 +310,7 @@ var loginCmd = &cobra.Command{
 				if err := saveConfig(config{ServerURL: serverURL, Token: out.Token}); err != nil {
 					return err
 				}
-				fmt.Printf("Logged in to %s as %s\n", serverURL, out.Email)
+				fmt.Printf("Logged in to %s as %s.\n", serverURL, out.Email)
 				return nil
 			}
 			ae := &apiError{}
@@ -336,14 +319,17 @@ var loginCmd = &cobra.Command{
 			}
 			time.Sleep(interval)
 		}
-		return errors.New("login timed out; run slipway login again")
+		return errors.New("login timed out; run `slipway login <server-url>` again")
 	},
 }
 
 var statusCmd = &cobra.Command{
 	Use:   "status [project]",
-	Short: "Show projects and their latest deployment status",
-	Args:  cobra.MaximumNArgs(1),
+	Short: "Show your projects and whether they are online",
+	Long: `Show your projects and whether they are online.
+Each project is listed with its latest deployment status and web address. Pass a project name to show only that one.`,
+	Example: "  slipway status\n  slipway status my-app",
+	Args:    cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cfg, err := loadConfig()
 		if err != nil {
@@ -355,47 +341,66 @@ var statusCmd = &cobra.Command{
 			if err := c.json(http.MethodGet, "/projects/"+args[0], nil, &p); err != nil {
 				return err
 			}
-			fmt.Printf("%s\t%s\t%s\n", p.Name, p.Status, p.URL)
+			printProjects(cmd.OutOrStdout(), []project{p})
 			return nil
 		}
 		var ps []project
 		if err := c.json(http.MethodGet, "/projects", nil, &ps); err != nil {
 			return err
 		}
-		if len(ps) == 0 {
-			fmt.Println("no projects yet; run `slipway deploy` in a project directory")
-			return nil
-		}
-		fmt.Println("NAME\tSTATUS\tURL")
-		for _, p := range ps {
-			fmt.Printf("%s\t%s\t%s\n", p.Name, p.Status, p.URL)
-		}
+		printProjects(cmd.OutOrStdout(), ps)
 		return nil
 	},
 }
 
+// printProjects writes the project table, or a friendly note when there is nothing to list.
+func printProjects(w io.Writer, ps []project) {
+	if len(ps) == 0 {
+		fmt.Fprintln(w, "No projects yet. Run `slipway deploy` in a project folder to put your first app online.")
+		return
+	}
+	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "NAME\tSTATUS\tURL")
+	for _, p := range ps {
+		fmt.Fprintf(tw, "%s\t%s\t%s\n", p.Name, p.Status, p.URL)
+	}
+	tw.Flush()
+}
+
 var logsCmd = &cobra.Command{
 	Use:   "logs <deployment-id>",
-	Short: "Replay the build and deploy log of a deployment",
-	Args:  cobra.ExactArgs(1),
+	Short: "Show the full build and deploy log of one deployment",
+	Long: `Show the full build and deploy log of one deployment.
+The deployment id is printed by ` + "`slipway deploy`" + ` when a deployment starts.`,
+	Example: "  slipway logs 12",
+	Args:    cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cfg, err := loadConfig()
 		if err != nil {
 			return err
 		}
-		return streamLogs(newClient(cfg), "/deployments/"+args[0]+"/logs")
+		c := newClient(cfg)
+		return streamLogs(cmd.Context(), c, "/deployments/"+args[0]+"/logs", func(line string) error {
+			_, err := fmt.Fprintln(cmd.OutOrStdout(), line)
+			return err
+		})
 	},
 }
 
 var dbCmd = &cobra.Command{
 	Use:   "db",
-	Short: "Manage the project database",
+	Short: "Manage the project's database",
+	Long: `Manage the project's database.
+Slipway can create an empty Postgres database that the app reaches through DATABASE_URL.`,
 }
 
 var dbCreateCmd = &cobra.Command{
 	Use:   "create [project]",
-	Short: "Create the project's Postgres database and inject DATABASE_URL on the next deploy",
-	Args:  cobra.MaximumNArgs(1),
+	Short: "Create an empty Postgres database for the project",
+	Long: `Create an empty Postgres database for the project.
+The next deploy receives its address as DATABASE_URL, so the app can connect without any other setup.`,
+	Example: "  slipway db create",
+	Args:    cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cfg, err := loadConfig()
 		if err != nil {
@@ -411,20 +416,24 @@ var dbCreateCmd = &cobra.Command{
 		if err := c.json(http.MethodPost, "/projects/"+name+"/db", nil, &out); err != nil {
 			return err
 		}
-		fmt.Printf("%s database %q created for %s; DATABASE_URL is injected on the next deploy\n", out.Kind, out.Database, name)
+		fmt.Printf("Created %s database %q for %s. DATABASE_URL is added on the next deploy.\n", out.Kind, out.Database, name)
 		return nil
 	},
 }
 
 var envCmd = &cobra.Command{
 	Use:   "env",
-	Short: "Manage environment variables; they are injected on the next deploy",
+	Short: "Manage the project's environment variables",
+	Long: `Manage the project's environment variables.
+Environment variables hold settings and secrets such as API keys; the app receives them every time it deploys.`,
 }
 
 var envListCmd = &cobra.Command{
-	Use:   "list [project]",
-	Short: "List the project's environment variables",
-	Args:  cobra.MaximumNArgs(1),
+	Use:     "list [project]",
+	Short:   "List the project's environment variables",
+	Example: "  slipway env list",
+	Aliases: []string{"ls"},
+	Args:    cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cfg, err := loadConfig()
 		if err != nil {
@@ -439,7 +448,7 @@ var envListCmd = &cobra.Command{
 			return err
 		}
 		if len(vars) == 0 {
-			fmt.Println("no environment variables")
+			fmt.Println("No environment variables set. Add one with `slipway env set KEY=VALUE`.")
 			return nil
 		}
 		for _, v := range vars {
@@ -455,8 +464,11 @@ var envListCmd = &cobra.Command{
 
 var envSetCmd = &cobra.Command{
 	Use:   "set KEY=VALUE [project]",
-	Short: "Set an environment variable, e.g. OPENAI_API_KEY=sk-...",
-	Args:  cobra.RangeArgs(1, 2),
+	Short: "Set an environment variable for the project",
+	Long: `Set an environment variable for the project.
+The app receives the new value the next time you deploy.`,
+	Example: "  slipway env set OPENAI_API_KEY=sk-...",
+	Args:    cobra.RangeArgs(1, 2),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		key, value, ok := strings.Cut(args[0], "=")
 		if !ok || key == "" {
@@ -470,15 +482,18 @@ var envSetCmd = &cobra.Command{
 		if err := newClient(cfg).json(http.MethodPut, "/projects/"+name+"/env/"+key, map[string]string{"value": value}, nil); err != nil {
 			return err
 		}
-		fmt.Printf("set %s for %s; redeploy to apply\n", key, name)
+		fmt.Printf("Set %s for %s. Deploy again to apply it.\n", key, name)
 		return nil
 	},
 }
 
 var envUnsetCmd = &cobra.Command{
 	Use:   "unset KEY [project]",
-	Short: "Remove an environment variable",
-	Args:  cobra.RangeArgs(1, 2),
+	Short: "Remove an environment variable from the project",
+	Long: `Remove an environment variable from the project.
+The app no longer receives it after the next deploy.`,
+	Example: "  slipway env unset OPENAI_API_KEY",
+	Args:    cobra.RangeArgs(1, 2),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cfg, err := loadConfig()
 		if err != nil {
@@ -488,21 +503,26 @@ var envUnsetCmd = &cobra.Command{
 		if err := newClient(cfg).json(http.MethodDelete, "/projects/"+name+"/env/"+args[0], nil, nil); err != nil {
 			return err
 		}
-		fmt.Printf("removed %s for %s; redeploy to apply\n", args[0], name)
+		fmt.Printf("Removed %s for %s. Deploy again to apply it.\n", args[0], name)
 		return nil
 	},
 }
 
 var rollbackCmd = &cobra.Command{
 	Use:   "rollback [project] [--to deployment-id]",
-	Short: "Redeploy an earlier build; defaults to the previous running one",
-	Args:  cobra.MaximumNArgs(1),
+	Short: "Put an earlier build of the project back online",
+	Long: `Put an earlier build of the project back online.
+By default the previous successful build is used; pass --to to choose a specific deployment.`,
+	Example: "  slipway rollback\n  slipway rollback my-app --to 12",
+	Args:    cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cfg, err := loadConfig()
 		if err != nil {
 			return err
 		}
 		c := newClient(cfg)
+		ctx, stop := interruptContext()
+		defer stop()
 		name := projectName(args)
 		var p project
 		if err := c.json(http.MethodGet, "/projects/"+name, nil, &p); err != nil {
@@ -516,15 +536,19 @@ var rollbackCmd = &cobra.Command{
 		if err := c.json(http.MethodPost, "/projects/"+name+"/rollback", body, &d); err != nil {
 			return err
 		}
-		fmt.Printf("rolling back %s (deployment %d)\n", name, d.ID)
-		return followDeployment(c, &p, d)
+		disp := newDeployDisplay(cmd.OutOrStdout(), d.ID)
+		disp.announce(fmt.Sprintf("Rolling back %s…", name))
+		return followDeployment(ctx, c, &p, d, disp)
 	},
 }
 
 var deleteCmd = &cobra.Command{
-	Use:   "delete <project>",
-	Short: "Delete a project, its workload and its database",
-	Args:  cobra.ExactArgs(1),
+	Use:     "delete <project>",
+	Short:   "Delete a project and everything that belongs to it",
+	Long:    `Delete a project and everything that belongs to it.\nThe app, its deployment history and its database are removed for good.`,
+	Example: "  slipway delete my-app",
+	Aliases: []string{"rm"},
+	Args:    cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cfg, err := loadConfig()
 		if err != nil {
@@ -541,7 +565,7 @@ var deleteCmd = &cobra.Command{
 		if err := newClient(cfg).json(http.MethodDelete, "/projects/"+name+"?confirm=true", nil, nil); err != nil {
 			return err
 		}
-		fmt.Printf("deleted %s\n", name)
+		fmt.Printf("Deleted %s.\n", name)
 		return nil
 	},
 }
