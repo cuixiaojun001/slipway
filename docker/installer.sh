@@ -19,8 +19,15 @@ done
 
 echo "==> Installing Slipway (the first run downloads images and takes a few minutes; later runs are quick)"
 MIRROR="${SLIPWAY_DOCKER_MIRROR:-}"
-if bash /slipway/install/install.sh --skip-k3s --skip-cli --local ${MIRROR:+--mirror "$MIRROR"} \
-     --image "${SLIPWAY_SERVER_IMAGE:-ghcr.io/cuixiaojun001/slipway/server:dev}"; then
+attempt=0
+until bash /slipway/install/install.sh --skip-k3s --skip-cli --local ${MIRROR:+--mirror "$MIRROR"} \
+        --image "${SLIPWAY_SERVER_IMAGE:-ghcr.io/cuixiaojun001/slipway/server:dev}"; do
+  attempt=$((attempt+1))
+  if [ $attempt -ge 4 ]; then break; fi
+  echo "==> Not everything is up yet (images are still downloading); retrying in 60s ($attempt/3)"
+  sleep 60
+done
+if [ $attempt -lt 4 ]; then
   cat <<EOM
 
   Slipway is ready: open http://localhost:8080 and create the first account.
