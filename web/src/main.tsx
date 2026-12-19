@@ -1,6 +1,7 @@
 import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { ApiError, clearToken, getToken, navigate, setToken } from "./api";
+import { clearToken, getToken, navigate, setToken } from "./api";
+import { Icon } from "./components/ui";
 import { Dashboard } from "./pages/Dashboard";
 import { ProjectPage } from "./pages/ProjectPage";
 import "./styles.css";
@@ -8,10 +9,10 @@ import "./styles.css";
 type Route = { page: "home" } | { page: "project"; name: string; deployment?: string };
 
 function parseRoute(): Route {
-  const path = window.location.pathname;
-  const params = new URLSearchParams(window.location.search);
-  const match = path.match(/^\/p\/([^/]+)\/?$/);
-  if (match) return { page: "project", name: decodeURIComponent(match[1]), deployment: params.get("deployment") ?? undefined };
+  const match = window.location.pathname.match(/^\/p\/([^/]+)\/?$/);
+  if (match) {
+    return { page: "project", name: decodeURIComponent(match[1]), deployment: new URLSearchParams(window.location.search).get("deployment") ?? undefined };
+  }
   return { page: "home" };
 }
 
@@ -26,10 +27,8 @@ function Login({ onDone }: { onDone: () => void }) {
     setError("");
     setToken(token);
     try {
-      const res = await fetch(`${import.meta.env.VITE_API_URL ?? ""}/projects`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!res.ok) throw new Error(res.status === 401 ? "That token was rejected." : `Server answered ${res.status}`);
+      const res = await fetch(`${import.meta.env.VITE_API_URL ?? ""}/projects`, { headers: { Authorization: `Bearer ${token}` } });
+      if (!res.ok) throw new Error(res.status === 401 ? "That token was rejected." : `The server answered ${res.status}.`);
       onDone();
     } catch (err) {
       clearToken();
@@ -40,22 +39,27 @@ function Login({ onDone }: { onDone: () => void }) {
   }
 
   return (
-    <div className="login-wrap">
-      <form className="card login-card" onSubmit={submit}>
-        <div className="brand brand-lg">
-          <span className="brand-mark" /> Slipway
+    <div className="login">
+      <div className="login-panel">
+        <div className="brand login-brand"><span className="brand-mark" /><span>Slipway</span></div>
+        <h1>Ship your AI-coded apps</h1>
+        <p className="muted">Sign in with the token printed by the installer. Find it with <code>slipway status</code>.</p>
+        <form className="card login-card" onSubmit={submit}>
+          <label className="field">
+            <span>Token</span>
+            <input autoFocus type="password" value={token} onChange={(e) => setLocal(e.target.value)} placeholder="Paste your token" />
+          </label>
+          {error && <div className="alert alert-error">{error}</div>}
+          <button className="btn btn-primary btn-block" disabled={busy || token.length < 8}>{busy ? "Checking…" : "Continue"}</button>
+        </form>
+      </div>
+      <div className="login-aside">
+        <div className="login-features">
+          <div><Icon.rocket size={18} /><div><strong>Deploy anything</strong><span className="muted">Next.js, Vite, FastAPI, plain HTML or your own Dockerfile</span></div></div>
+          <div><Icon.database size={18} /><div><strong>One-click Postgres</strong><span className="muted">DATABASE_URL injected on the next deploy</span></div></div>
+          <div><Icon.github size={18} /><div><strong>Built for AI agents</strong><span className="muted">Ship from Claude Code or Cursor with slipway mcp</span></div></div>
         </div>
-        <p className="muted">Sign in with the token printed by the installer, or run:</p>
-        <pre className="code">slipway status</pre>
-        <label className="field">
-          <span>Token</span>
-          <input autoFocus type="password" value={token} onChange={(e) => setLocal(e.target.value)} placeholder="48 hex characters" />
-        </label>
-        {error && <div className="alert alert-error">{error}</div>}
-        <button className="btn btn-primary btn-block" disabled={busy || token.length < 8}>
-          {busy ? "Checking…" : "Continue"}
-        </button>
-      </form>
+      </div>
     </div>
   );
 }
@@ -78,17 +82,7 @@ function App() {
 
   if (!authed) return <Login onDone={() => setAuthed(true)} />;
 
-  if (route.page === "project") {
-    return (
-      <ProjectPage
-        name={route.name}
-        initialDeployment={route.deployment}
-        onError={(err) => {
-          if (err instanceof ApiError && err.status === 401) setAuthed(false);
-        }}
-      />
-    );
-  }
+  if (route.page === "project") return <ProjectPage key={route.name + (route.deployment ?? "")} name={route.name} initialDeployment={route.deployment} />;
   return <Dashboard />;
 }
 
@@ -97,3 +91,5 @@ createRoot(document.getElementById("root")!).render(
     <App />
   </StrictMode>,
 );
+
+export { navigate };

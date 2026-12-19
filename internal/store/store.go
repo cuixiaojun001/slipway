@@ -229,6 +229,36 @@ func (s *Store) ListDeployments(ctx context.Context, projectID int64) ([]Deploym
 	return out, rows.Err()
 }
 
+// DeploymentWithProject is a deployment annotated with its project name for cross-project views.
+type DeploymentWithProject struct {
+	Deployment
+	ProjectName string
+}
+
+func (s *Store) ListRecentDeployments(ctx context.Context, limit int) ([]DeploymentWithProject, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT d.id, d.project_id, p.name, d.status, d.source, d.git_url, d.image, d.framework, d.port,
+		        d.error_summary, d.created_at, d.finished_at
+		 FROM deployments d JOIN projects p ON p.id = d.project_id
+		 ORDER BY d.id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []DeploymentWithProject
+	for rows.Next() {
+		var d DeploymentWithProject
+		var created, finished string
+		if err := rows.Scan(&d.ID, &d.ProjectID, &d.ProjectName, &d.Status, &d.Source, &d.GitURL, &d.Image,
+			&d.Framework, &d.Port, &d.ErrorSummary, &created, &finished); err != nil {
+			return nil, err
+		}
+		d.CreatedAt, d.FinishedAt = parseTime(created), parseTime(finished)
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) SetDeploymentImage(ctx context.Context, id int64, image string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE deployments SET image = ? WHERE id = ?`, image, id)
 	return err

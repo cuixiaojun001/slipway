@@ -1,13 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, navigate, relativeTime, streamLogs, type Deployment, type EnvVar, type Project } from "../api";
-import { DeploymentRow, DeployModal, ErrorNote, Header, StatusBadge, usePolling } from "../components/ui";
+import { api, navigate, streamLogs, type Deployment, type EnvVar, type Project } from "../api";
+import { AppShell, Card, Crumb, DeployModal, ErrorNote, Icon, ProjectNav, StatusBadge, StatusIcon, duration, relativeTime, usePolling, type Section } from "../components/ui";
 
-type Tab = "deployments" | "logs" | "settings";
-
-export function ProjectPage({ name, initialDeployment }: { name: string; initialDeployment?: string; onError: (e: unknown) => void }) {
+export function ProjectPage({ name, initialDeployment }: { name: string; initialDeployment?: string }) {
   const project = usePolling(() => api.project(name), [name], 4000);
   const deployments = usePolling(() => api.deployments(name), [name], 4000);
-  const [tab, setTab] = useState<Tab>("deployments");
+  const [section, setSection] = useState<Section>("overview");
   const [selected, setSelected] = useState<number | null>(initialDeployment ? Number(initialDeployment) : null);
   const [deploying, setDeploying] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -15,139 +13,200 @@ export function ProjectPage({ name, initialDeployment }: { name: string; initial
 
   const p = project.data;
   const ds = deployments.data ?? [];
-  const activeDeployment = selected ?? ds[0]?.id ?? null;
-  const latestRunningId = ds.find((d) => d.status === "running")?.id;
+  const latest = ds[0];
+  const latestRunning = ds.find((d) => d.status === "running");
+  const activeDeployment = selected ?? latest?.id ?? null;
 
-  const refresh = () => {
-    project.reload();
-    deployments.reload();
-  };
+  const refresh = () => { project.reload(); deployments.reload(); };
+  const busy = ds.some((d) => d.status === "building" || d.status === "deploying");
 
   useEffect(() => {
-    if (ds.some((d) => d.status === "building" || d.status === "deploying")) {
-      const t = setTimeout(refresh, 3000);
-      return () => clearTimeout(t);
-    }
+    if (!busy) return;
+    const t = setTimeout(refresh, 3000);
+    return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [deployments.data]);
 
-  const showLogs = (id: number) => {
-    setSelected(id);
-    setTab("logs");
-  };
+  useEffect(() => {
+    if (initialDeployment) {
+      setSelected(Number(initialDeployment));
+      setSection("logs");
+    }
+  }, [initialDeployment]);
 
+  const showLogs = (id: number) => { setSelected(id); setSection("logs"); };
   const onDeployed = useCallback((_: string, d: Deployment) => {
-    setDeploying(false);
-    setSelected(d.id);
-    setTab("logs");
-    refresh();
+    setDeploying(false); setSelected(d.id); setSection("logs"); refresh();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  async function act(fn: () => Promise<unknown>, done: string) {
+    setActionError(null);
+    try { await fn(); setNotice(done); refresh(); } catch (e) { setActionError(e instanceof Error ? e.message : String(e)); }
+  }
+
   if (project.error) {
     return (
-      <div className="page">
-        <Header />
-        <main className="content">
-          <ErrorNote error={project.error} />
-          <button className="btn btn-ghost" onClick={() => navigate("/")}>← Back to projects</button>
-        </main>
-      </div>
+      <AppShell breadcrumb={<Crumb items={[{ label: "Projects", onClick: () => navigate("/") }, { label: name }]} />}>
+        <ErrorNote error={project.error} />
+        <button className="btn btn-ghost" onClick={() => navigate("/")}>← Back to projects</button>
+      </AppShell>
     );
   }
 
   return (
-    <div className="page">
-      <Header />
-      <main className="content">
-        <a className="muted back" href="/" onClick={(e) => { e.preventDefault(); navigate("/"); }}>← All projects</a>
-        <div className="page-head">
-          <div className="title-row">
-            <h1>{name}</h1>
-            {p && <StatusBadge status={p.status} />}
-          </div>
-          <div className="head-actions">
-            {p && p.status === "running" && (
-              <a className="btn btn-ghost" href={p.url} target="_blank" rel="noreferrer">
-                Visit ↗
-              </a>
-            )}
-            <button className="btn btn-primary" onClick={() => setDeploying(true)}>
-              Deploy
-            </button>
-          </div>
+    <AppShell
+      breadcrumb={<Crumb items={[{ label: "Projects", onClick: () => navigate("/") }, { label: name }]} />}
+      actions={
+        <>
+          {p && p.status === "running" && <a className="btn btn-ghost" href={p.url} target="_blank" rel="noreferrer"><Icon.external size={14} /> Visit</a>}
+          <button className="btn btn-primary" onClick={() => setDeploying(true)}><Icon.rocket size={14} /> Deploy</button>
+        </>
+      }
+    >
+      <div className="project-layout">
+        <ProjectNav active={section} onSelect={setSection} hasDeployments={ds.length > 0} />
+        <div className="project-content">
+          {notice && <div className="alert alert-info">{notice}</div>}
+          {actionError && <ErrorNote error={actionError} />}
+          {p && latest?.status === "failed" && section !== "logs" && (
+            <div className="alert alert-error"><Icon.alert size={16} /><span>The latest deployment failed: <span className="mono">{latest.error}</span></span></div>
+          )}
+
+          {section === "overview" && p && (
+            <Overview
+              project={p} deployments={ds} latest={latest} latestRunning={latestRunning}
+              onDeploy={() => setDeploying(true)}
+              onShowLogs={(id) => showLogs(id)}
+              onRollback={(id) => act(() => api.rollback(name, id), `Rolling back to deployment #${id}.`)}
+              onSection={setSection}
+            />
+          )}
+          {section === "deployments" && (
+            <Card title="Deployments" description={`${ds.length} deployment${ds.length === 1 ? "" : "s"} for ${name}`}>
+              {ds.length === 0 && <p className="muted">No deployments yet. Click <strong>Deploy</strong> to drop a zip.</p>}
+              {ds.map((d) => (
+                <div key={d.id} className={`row ${d.id === activeDeployment ? "row-active" : ""}`}>
+                  <div className="row-main" onClick={() => showLogs(d.id)} role="button" tabIndex={0}>
+                    <StatusIcon status={d.status} />
+                    <span className="mono">#{d.id}</span>
+                    <span className={`badge badge-${d.status} badge-sm`}>{d.status}</span>
+                    <span className="muted">{d.framework || d.source}</span>
+                    <span className="muted">{relativeTime(d.createdAt)}</span>
+                    <span className="muted">{duration(d)}</span>
+                  </div>
+                  <div className="row-actions">
+                    {d.status === "running" && d.image && d.image !== latestRunning?.image && (
+                      <button className="btn btn-ghost btn-sm" onClick={() => act(() => api.rollback(name, d.id), `Rolling back to deployment #${d.id}.`)}>Rollback to this</button>
+                    )}
+                    <button className="btn btn-ghost btn-sm" onClick={() => showLogs(d.id)}><Icon.terminal size={13} /> Logs</button>
+                  </div>
+                </div>
+              ))}
+            </Card>
+          )}
+          {section === "logs" && <LogPanel deploymentId={activeDeployment} deployments={ds} onSelect={showLogs} onEnded={refresh} />}
+          {section === "env" && p && <EnvSettings project={p} onChanged={(msg) => { setNotice(msg); setActionError(null); }} onError={setActionError} />}
+          {section === "database" && p && (
+            <Card title="Postgres database" description="A database dedicated to this project. DATABASE_URL is injected into the app on its next deployment."
+              actions={!p.hasDatabase ? <button className="btn btn-primary" onClick={() => act(() => api.createDatabase(name), "Database created. Redeploy to connect.")}><Icon.database size={14} /> Create Database</button> : undefined}>
+              {p.hasDatabase ? (
+                <div className="kv-list">
+                  <div><span>Status</span><span className="badge badge-running"><StatusIcon status="running" />Provisioned</span></div>
+                  <div><span>Injected as</span><span className="mono">DATABASE_URL</span></div>
+                  <div><span>Reachable from</span><span className="muted">inside the cluster only</span></div>
+                </div>
+              ) : (
+                <p className="muted">No database yet. Creating one takes a few seconds; the connection string is stored as a secret and injected on the next deploy.</p>
+              )}
+            </Card>
+          )}
+          {section === "danger" && p && (
+            <Card title="Delete project" description="Removes the deployment history, the running app and its database. This cannot be undone.">
+              <DeleteForm project={p} onDeleted={() => navigate("/")} onError={setActionError} />
+            </Card>
+          )}
         </div>
-
-        {notice && <div className="alert alert-info">{notice}</div>}
-        {actionError && <div className="alert alert-error">{actionError}</div>}
-        {!project.error && p && p.status === "failed" && ds[0]?.error && (
-          <div className="alert alert-error">
-            The latest deployment failed: <span className="mono">{ds[0].error}</span>
-          </div>
-        )}
-
-        <div className="tabs">
-          <button className={tab === "deployments" ? "tab active" : "tab"} onClick={() => setTab("deployments")}>
-            Deployments <span className="count">{ds.length}</span>
-          </button>
-          <button className={tab === "logs" ? "tab active" : "tab"} onClick={() => setTab("logs")}>
-            Logs
-          </button>
-          <button className={tab === "settings" ? "tab active" : "tab"} onClick={() => setTab("settings")}>
-            Settings
-          </button>
-        </div>
-
-        {tab === "deployments" && (
-          <div className="card">
-            {ds.length === 0 && !deployments.error && (
-              <div className="empty small">
-                <p className="muted">No deployments yet. Drop a zip with <strong>Deploy</strong>.</p>
-              </div>
-            )}
-            {ds.map((d, i) => (
-              <DeploymentRow
-                key={d.id}
-                deployment={d}
-                latest={d.id === latestRunningId}
-                active={d.id === activeDeployment}
-                onShowLogs={showLogs}
-                onRollback={async (id) => {
-                  setActionError(null);
-                  try {
-                    const d2 = await api.rollback(name, id);
-                    setNotice(`Rolling back to #${id} as deployment #${d2.id}.`);
-                    setSelected(d2.id);
-                    setTab("logs");
-                    refresh();
-                  } catch (e) {
-                    setActionError(e instanceof Error ? e.message : String(e));
-                  }
-                }}
-              />
-            ))}
-          </div>
-        )}
-
-        {tab === "logs" && (
-          <LogPanel deploymentId={activeDeployment} deployments={ds} onSelect={showLogs} />
-        )}
-
-        {tab === "settings" && p && (
-          <Settings
-            project={p}
-            onChanged={(msg) => { setNotice(msg); setActionError(null); refresh(); }}
-            onError={setActionError}
-          />
-        )}
-      </main>
+      </div>
 
       {deploying && <DeployModal projectName={name} onClose={() => setDeploying(false)} onDeployed={onDeployed} />}
+    </AppShell>
+  );
+}
+
+function Overview({ project, deployments, latest, latestRunning, onDeploy, onShowLogs, onRollback, onSection }: {
+  project: Project; deployments: Deployment[]; latest?: Deployment; latestRunning?: Deployment;
+  onDeploy: () => void; onShowLogs: (id: number) => void; onRollback: (id: number) => void; onSection: (s: Section) => void;
+}) {
+  if (deployments.length === 0) {
+    return (
+      <div className="card empty">
+        <div className="empty-icon"><Icon.rocket size={28} /></div>
+        <h2>Deploy {project.name}</h2>
+        <p className="muted">Drop a zip of your app, or deploy a folder from your laptop with the CLI:</p>
+        <pre className="code">{`slipway login <server-url> --token <token>\ncd my-app && slipway deploy`}</pre>
+        <div className="empty-actions">
+          <button className="btn btn-primary" onClick={onDeploy}><Icon.upload size={14} /> Drop a zip</button>
+          <button className="btn" disabled title="Coming soon">Connect Git repository</button>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="stack">
+      <Card
+        title={<span className="title-row"><span className="project-icon"><Icon.box size={16} /></span>{project.name}</span>}
+        actions={
+          <>
+            <a className="btn btn-ghost btn-sm" href={project.url} target="_blank" rel="noreferrer"><Icon.external size={13} /> Visit</a>
+            {latestRunning && latest && latestRunning.id !== latest.id && (
+              <button className="btn btn-ghost btn-sm" onClick={() => onRollback(latestRunning.id)}>Rollback to #{latestRunning.id}</button>
+            )}
+            <button className="btn btn-primary btn-sm" onClick={onDeploy}><Icon.rocket size={13} /> Deploy</button>
+          </>
+        }
+      >
+        <div className="kv-list">
+          <div><span>Status</span><span><StatusBadge status={project.status} /></span></div>
+          <div><span>Domain</span><span><Icon.globe size={13} className="muted" /> <a className="link" href={project.url} target="_blank" rel="noreferrer">{project.host}</a> {project.tls && <span className="badge badge-running badge-sm">HTTPS</span>}</span></div>
+          <div><span>Framework</span><span>{latest?.framework ?? "—"}</span></div>
+          <div><span>Created</span><span className="muted">{relativeTime(project.createdAt)}</span></div>
+        </div>
+      </Card>
+
+      <Card title="Latest deployment" actions={latest && <button className="btn btn-ghost btn-sm" onClick={() => onShowLogs(latest.id)}><Icon.terminal size={13} /> View logs</button>}>
+        {latest && (
+          <div className="kv-list">
+            <div><span>Deployment</span><span><StatusIcon status={latest.status} /> <span className="mono">#{latest.id}</span> <span className={`badge badge-${latest.status} badge-sm`}>{latest.status}</span></span></div>
+            <div><span>When</span><span className="muted">{relativeTime(latest.createdAt)}{latest.finishedAt ? ` · took ${duration(latest)}` : ""}</span></div>
+            <div><span>Image</span><span className="mono muted">{latest.image?.split("/").pop() ?? "—"}</span></div>
+            {latest.error && <div><span>Error</span><span className="error-text">{latest.error}</span></div>}
+          </div>
+        )}
+      </Card>
+
+      <div className="resource-grid">
+        <a className="resource-card" href="#" onClick={(e) => { e.preventDefault(); onSection("env"); }}>
+          <Icon.key size={18} />
+          <div><strong>Environment Variables</strong><div className="muted">API keys and secrets for your app</div></div>
+          <Icon.chevron size={16} className="muted" />
+        </a>
+        <a className="resource-card" href="#" onClick={(e) => { e.preventDefault(); onSection("database"); }}>
+          <Icon.database size={18} />
+          <div><strong>Database</strong><div className="muted">{project.hasDatabase ? "Postgres provisioned" : "Create a Postgres database"}</div></div>
+          <Icon.chevron size={16} className="muted" />
+        </a>
+        <a className="resource-card" href="#" onClick={(e) => { e.preventDefault(); onSection("deployments"); }}>
+          <Icon.list size={18} />
+          <div><strong>Deployments</strong><div className="muted">{deployments.length} total · roll back anytime</div></div>
+          <Icon.chevron size={16} className="muted" />
+        </a>
+      </div>
     </div>
   );
 }
 
-function LogPanel({ deploymentId, deployments, onSelect }: { deploymentId: number | null; deployments: Deployment[]; onSelect: (id: number) => void }) {
+function LogPanel({ deploymentId, deployments, onSelect, onEnded }: { deploymentId: number | null; deployments: Deployment[]; onSelect: (id: number) => void; onEnded: () => void }) {
   const [lines, setLines] = useState<string[]>([]);
   const boxRef = useRef<HTMLPreElement>(null);
   const current = deployments.find((d) => d.id === deploymentId);
@@ -156,7 +215,9 @@ function LogPanel({ deploymentId, deployments, onSelect }: { deploymentId: numbe
     setLines([]);
     if (!deploymentId) return;
     const controller = new AbortController();
-    streamLogs(`/deployments/${deploymentId}/logs`, (line) => setLines((prev) => [...prev, line]), controller.signal).catch(() => {});
+    streamLogs(`/deployments/${deploymentId}/logs`, (line) => setLines((prev) => [...prev, line]), controller.signal)
+      .then(() => onEnded())
+      .catch(() => {});
     return () => controller.abort();
   }, [deploymentId]);
 
@@ -165,140 +226,73 @@ function LogPanel({ deploymentId, deployments, onSelect }: { deploymentId: numbe
     if (el) el.scrollTop = el.scrollHeight;
   }, [lines]);
 
-  if (!deploymentId) {
-    return <div className="card empty small"><p className="muted">No deployment to show logs for.</p></div>;
-  }
-
   return (
-    <div className="card">
-      <div className="log-head">
-        <select value={deploymentId} onChange={(e) => onSelect(Number(e.target.value))}>
-          {deployments.map((d) => (
-            <option key={d.id} value={d.id}>
-              #{d.id} · {d.status} · {relativeTime(d.createdAt)}
-            </option>
-          ))}
+    <Card
+      title="Build and deploy log"
+      actions={
+        <select className="select-sm" value={deploymentId ?? ""} onChange={(e) => onSelect(Number(e.target.value))}>
+          {deployments.map((d) => <option key={d.id} value={d.id}>#{d.id} · {d.status} · {relativeTime(d.createdAt)}</option>)}
         </select>
-        {current?.status === "running" && <span className="muted">complete</span>}
-        {(current?.status === "building" || current?.status === "deploying") && <span className="muted">streaming…</span>}
-        {current?.status === "failed" && <span className="badge badge-failed"><span className="dot" />failed</span>}
+      }
+    >
+      <div className="log-status">
+        {current && <StatusIcon status={current.status} />}
+        <span className="muted">{current?.status === "running" ? "Completed" : current?.status === "failed" ? "Failed" : "Streaming…"}</span>
       </div>
       <pre ref={boxRef} className="terminal">
         {lines.length === 0 ? "Waiting for log output…" : lines.join("\n")}
       </pre>
-    </div>
+    </Card>
   );
 }
 
-function Settings({ project, onChanged, onError }: { project: Project; onChanged: (msg: string) => void; onError: (msg: string | null) => void }) {
+function EnvSettings({ project, onChanged, onError }: { project: Project; onChanged: (msg: string) => void; onError: (msg: string | null) => void }) {
   const env = usePolling(() => api.env(project.name), [project.name], 10000);
   const [key, setKey] = useState("");
   const [value, setValue] = useState("");
-  const [confirmText, setConfirmText] = useState("");
   const [busy, setBusy] = useState(false);
 
   async function run(fn: () => Promise<unknown>, done: string) {
-    setBusy(true);
-    onError(null);
-    try {
-      await fn();
-      onChanged(done);
-    } catch (e) {
-      onError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
+    setBusy(true); onError(null);
+    try { await fn(); onChanged(done); env.reload(); } catch (e) { onError(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
   }
 
   return (
-    <div className="settings">
-      <section className="card section">
-        <div className="section-head">
-          <div>
-            <h3>Environment Variables</h3>
-            <p className="muted">Available to your app on its next deployment, e.g. <code>OPENAI_API_KEY</code>.</p>
-          </div>
-        </div>
-        <table className="kv">
-          <tbody>
-            {(env.data ?? []).map((v: EnvVar) => (
-              <tr key={v.key}>
-                <td className="mono">{v.key}</td>
-                <td className="muted">
-                  {v.source === "literal" ? <span className="mono masked">{v.value}</span> : "injected from the project database"}
-                </td>
-                <td className="right">
-                  {v.source === "literal" && (
-                    <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => run(() => api.deleteEnv(project.name, v.key), `Removed ${v.key}. Redeploy to apply.`)}>
-                      Remove
-                    </button>
-                  )}
-                </td>
-              </tr>
-            ))}
-            {env.data && env.data.length === 0 && (
-              <tr><td colSpan={3} className="muted">None yet.</td></tr>
-            )}
-          </tbody>
-        </table>
-        <form
-          className="inline-form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (!key) return;
-            run(async () => {
-              await api.setEnv(project.name, key, value);
-              setKey("");
-              setValue("");
-            }, `Saved ${key}. Redeploy to apply.`);
-          }}
-        >
-          <input className="mono" value={key} onChange={(e) => setKey(e.target.value)} placeholder="KEY" required />
-          <input className="mono" value={value} onChange={(e) => setValue(e.target.value)} placeholder="value" />
-          <button className="btn btn-ghost" disabled={busy || !key}>Add</button>
-        </form>
-      </section>
+    <Card title="Environment Variables" description="Available to your app on its next deployment, for example OPENAI_API_KEY.">
+      <table className="kv-table">
+        <tbody>
+          {(env.data ?? []).map((v: EnvVar) => (
+            <tr key={v.key}>
+              <td className="mono">{v.key}</td>
+              <td className="muted">{v.source === "literal" ? <span className="mono">{v.value}</span> : "injected from the project database"}</td>
+              <td className="right">
+                {v.source === "literal" && (
+                  <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => run(() => api.deleteEnv(project.name, v.key), `Removed ${v.key}. Redeploy to apply.`)}>
+                    <Icon.trash size={13} /> Remove
+                  </button>
+                )}
+              </td>
+            </tr>
+          ))}
+          {env.data && env.data.length === 0 && <tr><td colSpan={3} className="muted">No variables yet.</td></tr>}
+        </tbody>
+      </table>
+      <form className="inline-form" onSubmit={(e) => { e.preventDefault(); if (!key) return; run(async () => { await api.setEnv(project.name, key, value); setKey(""); setValue(""); }, `Saved ${key}. Redeploy to apply.`); }}>
+        <input className="mono" value={key} onChange={(e) => setKey(e.target.value)} placeholder="KEY" required />
+        <input className="mono" value={value} onChange={(e) => setValue(e.target.value)} placeholder="value" />
+        <button className="btn btn-ghost" disabled={busy || !key}>Add</button>
+      </form>
+    </Card>
+  );
+}
 
-      <section className="card section">
-        <div className="section-head">
-          <div>
-            <h3>Database</h3>
-            <p className="muted">
-              A Postgres database dedicated to this project. <code>DATABASE_URL</code> is injected into the app.
-            </p>
-          </div>
-          {project.hasDatabase ? (
-            <span className="badge badge-running"><span className="dot" />Provisioned</span>
-          ) : (
-            <button className="btn btn-ghost" disabled={busy} onClick={() => run(() => api.createDatabase(project.name), "Database created. Redeploy to connect.")}>
-              Create Database
-            </button>
-          )}
-        </div>
-      </section>
-
-      <section className="card section danger">
-        <div className="section-head">
-          <div>
-            <h3>Delete project</h3>
-            <p className="muted">Removes the deployment history, the running app and its database. This cannot be undone.</p>
-          </div>
-        </div>
-        <form
-          className="inline-form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (confirmText !== project.name) return;
-            run(async () => {
-              await api.deleteProject(project.name);
-              navigate("/");
-            }, "Deleted.");
-          }}
-        >
-          <input value={confirmText} onChange={(e) => setConfirmText(e.target.value)} placeholder={`Type ${project.name} to confirm`} />
-          <button className="btn btn-danger" disabled={busy || confirmText !== project.name}>Delete</button>
-        </form>
-      </section>
-    </div>
+function DeleteForm({ project, onDeleted, onError }: { project: Project; onDeleted: () => void; onError: (msg: string | null) => void }) {
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  return (
+    <form className="inline-form" onSubmit={async (e) => { e.preventDefault(); if (text !== project.name) return; setBusy(true); onError(null); try { await api.deleteProject(project.name); onDeleted(); } catch (err) { onError(err instanceof Error ? err.message : String(err)); } finally { setBusy(false); } }}>
+      <input value={text} onChange={(e) => setText(e.target.value)} placeholder={`Type ${project.name} to confirm`} />
+      <button className="btn btn-danger" disabled={busy || text !== project.name}><Icon.trash size={14} /> Delete</button>
+    </form>
   );
 }

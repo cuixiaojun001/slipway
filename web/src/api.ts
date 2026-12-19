@@ -57,11 +57,14 @@ export type Project = {
   tls: boolean;
   hasDatabase: boolean;
   createdAt: string;
+  framework?: string;
+  deployedAt?: string;
 };
 
 export type Deployment = {
   id: number;
   projectId: number;
+  projectName?: string;
   status: Status;
   source: string;
   gitUrl?: string;
@@ -84,6 +87,7 @@ export const api = {
   project: (name: string) => request<Project>("GET", `/projects/${name}`),
   createProject: (name: string) => request<Project>("POST", "/projects", { name }),
   deployments: (name: string) => request<Deployment[]>("GET", `/projects/${name}/deployments`),
+  recentDeployments: (limit = 8) => request<Deployment[]>("GET", `/deployments?limit=${limit}`),
   deploy: (name: string, file: File) => {
     const form = new FormData();
     form.append("source", file);

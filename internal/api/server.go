@@ -84,6 +84,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /projects/{name}/env/{key}", s.auth(s.handleSetEnv))
 	mux.HandleFunc("DELETE /projects/{name}/env/{key}", s.auth(s.handleDeleteEnv))
 	mux.HandleFunc("GET /projects/{name}/deployments", s.auth(s.handleListDeployments))
+	mux.HandleFunc("GET /deployments", s.auth(s.handleRecentDeployments))
 	mux.HandleFunc("GET /deployments/{id}", s.auth(s.handleGetDeployment))
 	mux.HandleFunc("GET /deployments/{id}/logs", s.auth(s.handleLogs))
 	mux.Handle("GET /", ui.Handler())
@@ -128,6 +129,9 @@ type projectView struct {
 	TLS       bool   `json:"tls"`
 	HasDB     bool   `json:"hasDatabase"`
 	CreatedAt string `json:"createdAt"`
+	// Facts about the newest deployment, so lists can show them without extra requests.
+	Framework string `json:"framework,omitempty"`
+	DeployedAt string `json:"deployedAt,omitempty"`
 }
 
 func (s *Server) hostFor(p *store.Project) string { return p.Name + "." + s.cfg.BaseDomain }
@@ -155,6 +159,10 @@ func (s *Server) projectView(ctx context.Context, p *store.Project) (projectView
 		Host:      s.hostFor(p),
 		Status:    status,
 		CreatedAt: p.CreatedAt.UTC().Format(time.RFC3339),
+	}
+	if len(ds) > 0 {
+		v.Framework = ds[0].Framework
+		v.DeployedAt = ds[0].CreatedAt.UTC().Format(time.RFC3339)
 	}
 	if d, err := s.store.GetDomain(ctx, p.ID); err == nil {
 		v.TLS = d.TLS
@@ -401,8 +409,9 @@ func (s *Server) logBuffer(deploymentID int64) *LogBuffer {
 }
 
 type deploymentView struct {
-	ID         int64  `json:"id"`
-	ProjectID  int64  `json:"projectId"`
+	ID          int64  `json:"id"`
+	ProjectID   int64  `json:"projectId"`
+	ProjectName string `json:"projectName,omitempty"`
 	Status     string `json:"status"`
 	Source     string `json:"source"`
 	GitURL     string `json:"gitUrl,omitempty"`
@@ -412,6 +421,25 @@ type deploymentView struct {
 	CreatedAt  string `json:"createdAt"`
 	FinishedAt string `json:"finishedAt,omitempty"`
 	LogsURL    string `json:"logsUrl"`
+}
+
+func (s *Server) handleRecentDeployments(w http.ResponseWriter, r *http.Request) {
+	limit := 10
+	if v, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && v > 0 && v <= 50 {
+		limit = v
+	}
+	ds, err := s.store.ListRecentDeployments(r.Context(), limit)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "%v", err)
+		return
+	}
+	out := make([]deploymentView, 0, len(ds))
+	for i := range ds {
+		v := newDeploymentView(&ds[i].Deployment)
+		v.ProjectName = ds[i].ProjectName
+		out = append(out, v)
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func newDeploymentView(d *store.Deployment) deploymentView {
