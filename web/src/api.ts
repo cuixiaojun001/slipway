@@ -20,8 +20,13 @@ export class ApiError extends Error {
 
 const API_BASE = import.meta.env.VITE_API_URL ?? "";
 
+export type AuthStatus = { login: boolean; needsSetup: boolean; user: { email: string; admin: boolean } | null };
+
+let authMode: "unknown" | "account" | "token" = "unknown";
+
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const headers: Record<string, string> = { Authorization: `Bearer ${getToken()}` };
+  const headers: Record<string, string> = {};
+  if (authMode === "token") headers["Authorization"] = `Bearer ${getToken()}`;
   let payload: BodyInit | undefined;
   if (body instanceof FormData) {
     payload = body;
@@ -29,9 +34,9 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     headers["Content-Type"] = "application/json";
     payload = JSON.stringify(body);
   }
-  const res = await fetch(API_BASE + path, { method, headers, body: payload });
+  const res = await fetch(API_BASE + path, { method, headers, body: payload, credentials: "same-origin" });
   if (res.status === 401) {
-    clearToken();
+    if (authMode === "token") clearToken();
     window.dispatchEvent(new Event("slipway:unauthorized"));
   }
   if (!res.ok) {
@@ -94,6 +99,25 @@ export type EnvVar = { key: string; source: string; value?: string };
 
 export const api = {
   probe: () => request<Project[]>("GET", "/projects"),
+  authStatus: async () => {
+    const status = await request<AuthStatus>("GET", "/auth/status");
+    authMode = status.login ? "account" : "token";
+    return status;
+  },
+  setTokenMode: () => { authMode = "token"; },
+  setAccountMode: () => { authMode = "account"; },
+  logout: () => request<void>("POST", "/auth/logout"),
+  setup: (email: string, password: string) => request<{ email: string }>("POST", "/auth/setup", { email, password }),
+  deviceAuthorize: (userCode: string) => request<void>("POST", "/auth/device/authorize", { userCode }),
+
+  tokens: () => request<{ id: number; name: string; createdAt: string; lastUsedAt: string }[]>("GET", "/tokens"),
+  createToken: (name: string) => request<{ id: number; name: string; token: string }>("POST", "/tokens", { name }),
+  deleteToken: (id: number) => request<void>("DELETE", `/tokens/${id}`),
+
+  users: () => request<{ email: string; role: string; createdAt: string }[]>("GET", "/users"),
+  createUser: (email: string, password: string, role: string) => request<{ email: string; role: string }>("POST", "/users", { email, password, role }),
+  updateUserRole: (email: string, role: string) => request<void>("PATCH", `/users/${encodeURIComponent(email)}`, { role }),
+  deleteUser: (email: string) => request<void>("DELETE", `/users/${encodeURIComponent(email)}`),
 
   projects: () => request<Project[]>("GET", "/projects"),
   project: (name: string) => request<Project>("GET", `/projects/${name}`),
@@ -135,10 +159,9 @@ export async function streamLogs(
   onLine: (line: string) => void,
   abort: AbortSignal,
 ): Promise<void> {
-  const res = await fetch(API_BASE + logsUrl, {
-    headers: { Authorization: `Bearer ${getToken()}` },
-    signal: abort,
-  });
+  const headers: Record<string, string> = {};
+  if (authMode === "token") headers["Authorization"] = `Bearer ${getToken()}`;
+  const res = await fetch(API_BASE + logsUrl, { headers, signal: abort, credentials: "same-origin" });
   if (!res.ok || !res.body) {
     throw new ApiError(res.status, `cannot read logs (${res.status})`);
   }
@@ -171,6 +194,7 @@ export function navigate(to: string) {
 
 export function relativeTime(iso: string): string {
   const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "unknown";
   const diff = (date.getTime() - Date.now()) / 1000;
   const abs = Math.abs(diff);
   const units: [number, Intl.RelativeTimeFormatUnit][] = [

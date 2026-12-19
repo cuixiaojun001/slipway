@@ -17,6 +17,8 @@
 #   --github-app-key <pem>        and redeploy on push. Pass the App ID, its private key file,
 #   --github-app-slug <slug>      the app's URL slug and the webhook secret. See docs/GITHUB.md.
 #   --github-webhook-secret <s>
+#   --automation-token <token>   Also accept this static token as an administrator, for CI
+#                     and scripts. People sign in with accounts instead.
 #   --skip-k3s        Use the cluster in the current KUBECONFIG instead of installing k3s.
 #   --skip-cli        Do not install the slipway CLI on this machine.
 #
@@ -34,6 +36,7 @@ GH_APP_ID=""
 GH_APP_KEY=""
 GH_APP_SLUG=""
 GH_WEBHOOK_SECRET=""
+AUTOMATION_TOKEN=""
 MIRROR=""
 SKIP_K3S=0
 SKIP_CLI=0
@@ -54,6 +57,7 @@ while [ $# -gt 0 ]; do
     --github-app-key) GH_APP_KEY="${2:?--github-app-key needs a value}"; shift 2 ;;
     --github-app-slug) GH_APP_SLUG="${2:?--github-app-slug needs a value}"; shift 2 ;;
     --github-webhook-secret) GH_WEBHOOK_SECRET="${2:?--github-webhook-secret needs a value}"; shift 2 ;;
+    --automation-token) AUTOMATION_TOKEN="${2:?--automation-token needs a value}"; shift 2 ;;
     --image) IMAGE="${2:?--image needs a value}"; shift 2 ;;
     --image-tar) IMAGE_TAR="${2:?--image-tar needs a value}"; shift 2 ;;
     --mirror) MIRROR="${2:?--mirror needs a value}"; shift 2 ;;
@@ -165,16 +169,16 @@ if [ "$TLS" = "true" ]; then
 fi
 kubectl create namespace slipway --dry-run=client -o yaml | kubectl apply -f -
 
-# Keep existing secrets on re-runs so the token and the database password stay stable.
-if kubectl -n slipway get secret slipway-secrets >/dev/null 2>&1; then
-  TOKEN="$(kubectl -n slipway get secret slipway-secrets -o jsonpath='{.data.SLIPWAY_TOKEN}' | base64 -d)"
-else
-  TOKEN="$(openssl rand -hex 24)"
-  kubectl -n slipway create secret generic slipway-secrets \
-    --from-literal=SLIPWAY_TOKEN="$TOKEN" \
-    --from-literal=SLIPWAY_POSTGRES_PASSWORD="$(openssl rand -hex 24)" \
-    --dry-run=client -o yaml | kubectl apply -f -
+# Secrets survive re-runs: read what exists, generate what is missing.
+existing() { kubectl -n slipway get secret slipway-secrets -o "jsonpath={.data.$1}" 2>/dev/null | base64 -d 2>/dev/null; }
+PG_PASSWORD="$(existing SLIPWAY_POSTGRES_PASSWORD)"; [ -n "$PG_PASSWORD" ] || PG_PASSWORD="$(openssl rand -hex 24)"
+OIDC_SECRET="$(existing SLIPWAY_OIDC_CLIENT_SECRET)"; [ -n "$OIDC_SECRET" ] || OIDC_SECRET="$(openssl rand -hex 24)"
+AUTOMATION_TOKEN="${AUTOMATION_TOKEN:-$(existing SLIPWAY_TOKEN)}"
+SECRET_ARGS=(--from-literal=SLIPWAY_POSTGRES_PASSWORD="$PG_PASSWORD" --from-literal=SLIPWAY_OIDC_CLIENT_SECRET="$OIDC_SECRET")
+if [ -n "$AUTOMATION_TOKEN" ]; then
+  SECRET_ARGS+=(--from-literal=SLIPWAY_TOKEN="$AUTOMATION_TOKEN")
 fi
+kubectl -n slipway create secret generic slipway-secrets "${SECRET_ARGS[@]}" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 
 kubectl -n slipway create configmap slipway-config \
   --from-literal=SLIPWAY_BASE_DOMAIN="$BASE_DOMAIN" \
@@ -188,6 +192,11 @@ kubectl -n slipway create configmap slipway-config \
   --from-literal=SLIPWAY_POSTGRES_ADMIN_DB=postgres \
   --from-literal=SLIPWAY_GITHUB_APP_SLUG="$GH_APP_SLUG" \
   --from-literal=SLIPWAY_PUBLIC_API_URL="$SCHEME://api.$BASE_DOMAIN" \
+  --from-literal=SLIPWAY_OIDC_ISSUER="$SCHEME://dex.$BASE_DOMAIN" \
+  --from-literal=SLIPWAY_OIDC_CLIENT_ID=slipway \
+  --from-literal=SLIPWAY_OIDC_REDIRECT_URL="$SCHEME://slipway.$BASE_DOMAIN/auth/callback" \
+  --from-literal=SLIPWAY_OIDC_INTERNAL_URL="http://slipway-dex.slipway.svc:5556" \
+  --from-literal=SLIPWAY_DEX_NAMESPACE=slipway \
   --dry-run=client -o yaml | kubectl apply -f -
 
 if [ -n "$GH_APP_ID" ]; then
@@ -232,7 +241,7 @@ fi
 
 API_TLS=""
 if [ "$TLS" = "true" ]; then
-  API_TLS=$(printf '  annotations:\n    cert-manager.io/cluster-issuer: letsencrypt-prod\n  tls:\n    - hosts: [api.%s, slipway.%s]\n      secretName: slipway-api-tls' "$BASE_DOMAIN" "$BASE_DOMAIN")
+  API_TLS=$(printf '  annotations:\n    cert-manager.io/cluster-issuer: letsencrypt-prod\n  tls:\n    - hosts: [api.%s, slipway.%s, dex.%s]\n      secretName: slipway-api-tls' "$BASE_DOMAIN" "$BASE_DOMAIN" "$BASE_DOMAIN")
 fi
 cat <<INGRESS_EOF | kubectl apply -f -
 apiVersion: networking.k8s.io/v1
@@ -268,7 +277,35 @@ if [ -z "$ADDON_DIR" ] || [ ! -f "$ADDON_DIR/metadata.yaml" ]; then
 fi
 vela addon enable "$ADDON_DIR"
 kubectl -n slipway set image deployment/slipway-server server="$IMAGE"
-for d in slipway-buildkit slipway-server; do
+
+# Dex is the identity provider behind account sign-in; accounts are created in the dashboard.
+cat <<DEX_EOF | kubectl apply -f -
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: slipway-dex
+  namespace: slipway
+data:
+  config.yaml: |
+    issuer: $SCHEME://dex.$BASE_DOMAIN
+    storage:
+      type: sqlite3
+      config:
+        file: /data/dex.db
+    web:
+      http: 0.0.0.0:5556
+    telemetry:
+      http: 0.0.0.0:5558
+    enablePasswordDB: true
+    staticClients:
+      - id: slipway
+        redirectURIs:
+          - '$SCHEME://slipway.$BASE_DOMAIN/auth/callback'
+        name: Slipway
+        secret: $OIDC_SECRET
+    staticPasswords: []
+DEX_EOF
+for d in slipway-buildkit slipway-dex slipway-server; do
   kubectl -n slipway rollout status "deployment/$d" --timeout=600s
 done
 kubectl -n slipway rollout status statefulset/slipway-postgres --timeout=600s
@@ -289,16 +326,17 @@ cat <<EOF
 
   Dashboard   : $SCHEME://slipway.$BASE_DOMAIN
   API address : $SCHEME://api.$BASE_DOMAIN
-  Token       : $TOKEN
   Apps        : $SCHEME://<project>.$BASE_DOMAIN
 
 if [ -n "$GH_APP_ID" ]; then
   printf '\n  GitHub webhook URL for your App settings:\n    %s://api.%s/webhooks/github\n' "$SCHEME" "$BASE_DOMAIN"
 fi
 
-On your laptop:
+Open the dashboard once to create the first administrator account, then invite
+your team from the Team page. On your laptop:
 
-  slipway login $SCHEME://api.$BASE_DOMAIN --token $TOKEN
+  slipway login $SCHEME://api.$BASE_DOMAIN
+  cd my-app && slipway deploy
   cd my-app && slipway deploy
 
 EOF

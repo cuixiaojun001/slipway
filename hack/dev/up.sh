@@ -12,6 +12,9 @@ cd "$(dirname "$0")/../.."
 CLUSTER="${CLUSTER:-slipway}"
 TOKEN="${SLIPWAY_TOKEN:-devtoken}"
 PG_PASSWORD="${SLIPWAY_POSTGRES_PASSWORD:-devpgpass}"
+OIDC_SECRET="${SLIPWAY_OIDC_CLIENT_SECRET:-devoidcsecret}"
+DEX_ISSUER="http://dex.localhost"
+DEX_REDIRECT="http://slipway.localhost/auth/callback"
 IMAGE="localhost:5000/slipway/server:dev"
 # Apps answer at <project>.<BASE_DOMAIN>; set BASE_DOMAIN to <LAN-IP>.nip.io to demo from a phone.
 BASE_DOMAIN="${BASE_DOMAIN:-127.0.0.1.nip.io}"
@@ -34,6 +37,7 @@ kubectl create namespace slipway --dry-run=client -o yaml | kubectl apply -f -
 kubectl -n slipway create secret generic slipway-secrets \
   --from-literal=SLIPWAY_TOKEN="$TOKEN" \
   --from-literal=SLIPWAY_POSTGRES_PASSWORD="$PG_PASSWORD" \
+  --from-literal=SLIPWAY_OIDC_CLIENT_SECRET="$OIDC_SECRET" \
   --dry-run=client -o yaml | kubectl apply -f -
 kubectl -n slipway create configmap slipway-config \
   --from-literal=SLIPWAY_BASE_DOMAIN="$BASE_DOMAIN" \
@@ -46,6 +50,14 @@ kubectl -n slipway create configmap slipway-config \
   --from-literal=SLIPWAY_POSTGRES_USER=postgres \
   --from-literal=SLIPWAY_POSTGRES_ADMIN_DB=postgres \
   --from-literal=SLIPWAY_PUBLIC_API_URL="http://localhost" \
+  --from-literal=SLIPWAY_OIDC_ISSUER="$DEX_ISSUER" \
+  --from-literal=SLIPWAY_OIDC_CLIENT_ID=slipway \
+  --from-literal=SLIPWAY_OIDC_REDIRECT_URL="$DEX_REDIRECT" \
+  --from-literal=SLIPWAY_OIDC_INTERNAL_URL="http://slipway-dex.slipway.svc:5556" \
+  --from-literal=SLIPWAY_DEX_NAMESPACE=slipway \
+  --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n slipway create secret generic slipway-oidc \
+  --from-literal=SLIPWAY_OIDC_CLIENT_SECRET="$OIDC_SECRET" \
   --dry-run=client -o yaml | kubectl apply -f -
 cat <<EOF | kubectl apply -f -
 apiVersion: networking.k8s.io/v1
@@ -71,10 +83,51 @@ spec:
     # http://localhost is the one http origin GitHub accepts for app callbacks in development.
     - host: localhost
       http: *paths
+    - host: slipway.localhost
+      http: *paths
+    - host: api.localhost
+      http: *paths
+    - host: dex.localhost
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: slipway-dex
+                port:
+                  number: 5556
 EOF
 
 echo "==> enabling the slipway addon"
 vela addon enable ./addon
+
+cat <<EOF2 | kubectl apply -f -
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: slipway-dex
+  namespace: slipway
+data:
+  config.yaml: |
+    issuer: $DEX_ISSUER
+    storage:
+      type: sqlite3
+      config:
+        file: /data/dex.db
+    web:
+      http: 0.0.0.0:5556
+    telemetry:
+      http: 0.0.0.0:5558
+    enablePasswordDB: true
+    staticClients:
+      - id: slipway
+        redirectURIs:
+          - '$DEX_REDIRECT'
+        name: Slipway
+        secret: $OIDC_SECRET
+    staticPasswords: []
+EOF2
 
 # BuildKit pulls base images from Docker Hub; a mirror helps where that is slow or blocked.
 if [ -n "${DOCKER_MIRROR:-}" ]; then
@@ -91,7 +144,7 @@ docker build -q -t "$IMAGE" .
 k3d image import "$IMAGE" -c "$CLUSTER"
 kubectl -n slipway set image deployment/slipway-server server="$IMAGE"
 
-for d in slipway-buildkit slipway-server; do
+for d in slipway-buildkit slipway-dex slipway-server; do
   kubectl -n slipway rollout status "deployment/$d" --timeout=600s
 done
 kubectl -n slipway wait --for=condition=Ready pod/slipway-postgres-0 --timeout=300s
@@ -100,7 +153,8 @@ echo
 echo "Slipway is running on k3d."
 echo "  Dashboard : http://slipway.$BASE_DOMAIN"
 echo "  API       : http://api.$BASE_DOMAIN"
-echo "  Token     : $TOKEN"
+echo "  Token     : $TOKEN   (automation token; people sign in with accounts)"
+echo "  Sign-in   : open the dashboard once to create the first administrator account"
 echo "  Apps      : http://<project>.$BASE_DOMAIN"
 echo
 echo "Next: ./bin/slipway login http://api.$BASE_DOMAIN --token $TOKEN"

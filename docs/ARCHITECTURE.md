@@ -19,6 +19,7 @@ Slipway 是一个**装在你自己服务器上的"上线按钮"**。你把 AI �
 | **镜像仓库（registry）** | 存放镜像的地方，Docker Hub 是公共的。 | 集群内自带一个私有 registry，构建完的镜像推到这里，节点再从这里拉取运行。 |
 | **Ingress / Traefik** | 把"域名 + 路径"转发到集群内某个服务的网关。Traefik 是 k3s 自带的实现。 | `next-app.<域名>` 能打开，就是因为 Ingress 把请求转到了项目的 Service。 |
 | **addon（KubeVela 插件包）** | KubeVela 的扩展机制：一个目录里放若干 YAML，`vela addon enable` 一键装进集群。 | Slipway 自己的所有集群内组件被打成一个 addon。 |
+| **Dex / OIDC** | Dex 是一个开源的"身份提供方"，实现 OpenID Connect（OIDC）这套标准登录协议：它负责保管账号、校验密码、给应用颁发"这个人已登录"的凭证。 | 集群里自带一个 Dex。面板把浏览器重定向到 Dex 登录，再拿着凭证换回用户的邮箱。 |
 | **MCP** | Model Context Protocol，让 AI 应用（Claude Code、Cursor 等）调用外部工具的标准协议。 | `slipway mcp` 把"部署、查状态、看日志"变成 agent 可调用的工具。 |
 | **CNB（Cloud Native Buildpacks）** | 见第 4 节，我们评估过但**没有采用**。 | — |
 
@@ -35,6 +36,7 @@ flowchart LR
   subgraph server["你的服务器：一个 k3s 集群"]
     direction TB
     API["slipway server<br/>Go，内嵌面板 + SQLite"]
+    DEX["Dex<br/>账号与登录（OIDC）"]
     BK["BuildKit<br/>构建引擎"]
     REG["registry sidecar<br/>集群内镜像仓库"]
     PG[("Postgres<br/>每项目一个库")]
@@ -47,7 +49,9 @@ flowchart LR
   UI -- "HTTPS + token" --> TRAEFIK
   MCP -- "HTTPS + token" --> TRAEFIK
   TRAEFIK --> API
-  TRAEFIK --> APPS
+  TRAEFIK --> DEX
+  UI -. "登录时重定向到 Dex，再回到 server" .-> DEX
+  DEX --> API
   API -- "上传源码、下构建指令" --> BK
   BK -- "推送镜像" --> REG
   API -- "创建 Application / Ingress / Secret" --> VELA
@@ -58,7 +62,7 @@ flowchart LR
 
 分成三层来理解：
 
-1. **入口层（你的电脑）**：CLI、浏览器面板、MCP 三者只是"壳"，都通过 HTTPS + 一个 token 和服务器上的 `slipway server` 说话。面板本身是静态网页，被编译进了 server 二进制，所以部署 server 一个镜像就够了。
+1. **入口层（你的电脑）**：CLI、浏览器面板、MCP 三者只是"壳"。面板用浏览器会话（登录后 server 下发的 Cookie）访问 `slipway server`；CLI 和 MCP 用**个人令牌**（在面板的个人令牌页创建，或由 `slipway login` 的设备码流程签发）。面板本身是静态网页，被编译进了 server 二进制，所以部署 server 一个镜像就够了。
 2. **控制层（slipway server）**：项目的"账本"（SQLite：有哪些项目、每次部署的状态、环境变量），以及三个执行器：**构建器**（调用 BuildKit）、**部署器**（通过 client-go 写 Kubernetes 资源和 KubeVela Application）、**数据库供应器**（在共享 Postgres 里给每个项目建库建账号）。
 3. **运行层（集群）**：KubeVela 负责把 Application 变成真正跑着的容器；Traefik 负责把访问请求送到正确的容器；Postgres 提供数据库。
 
@@ -177,6 +181,27 @@ KubeVela 的控制器拿到它之后，负责渲染出底层的 Deployment、Ser
 
 Ingress（域名转发）由 Slipway 自己用 client-go 创建，因为 KubeVela 1.12 里把原生资源挂到组件上的 `k8s-objects` **trait 并非内置**，需要额外装插件；为了少一个外部依赖，直接创建更稳。
 
+### 3.1 登录是怎么工作的
+
+```mermaid
+sequenceDiagram
+  participant U as 浏览器
+  participant S as slipway server
+  participant D as Dex
+  U->>S: 打开面板，未登录
+  S-->>U: 跳转到 Dex 登录页
+  U->>D: 输入邮箱和密码
+  D-->>U: 带着一次性凭证跳回 server
+  U->>S: 凭证换会话
+  S->>D: 校验凭证（取回邮箱）
+  S-->>U: 设置会话 Cookie，之后请求都带着它
+```
+
+- **账号存在 Dex 里**（密码以 bcrypt 哈希保存），**角色存在 Slipway 的数据库里**（管理员 / 成员）。面板上邀请成员，就是 server 去改 Dex 的配置并让它重新加载。
+- **首个账号是管理员**：安装后没有任何账号时，面板只显示"创建第一个账号"的页面。
+- **CLI 登录不用输密码**：`slipway login` 让 server 生成一个验证码，CLI 打印它并等待；你在已登录的面板里输入验证码，CLI 就拿到一个属于你的个人令牌。
+- **自动化**：安装脚本的 `--automation-token` 提供一个管理员级的静态令牌，供 CI 或脚本使用；也可以在面板为某个账号创建个人令牌。
+
 ### 5.1 GitHub 集成是怎么工作的
 
 面板左侧的 **GitHub** 页面对应一套 GitHub App 集成（可选功能，安装时提供 App 参数即启用）：
@@ -217,6 +242,8 @@ erDiagram
   projects ||--o| domains : has
   projects ||--o| services : has
   projects ||--o{ env_bindings : has
+  users ||--o{ sessions : has
+  users ||--o{ personal_tokens : has
 
   projects {
     int id PK
@@ -245,6 +272,16 @@ erDiagram
   env_bindings {
     string key "OPENAI_API_KEY / DATABASE_URL"
     string source "literal（用户设置）/ service（数据库注入）"
+  }
+  users {
+    string email PK
+    string role "admin / member"
+  }
+  sessions {
+    string token_hash PK "浏览器会话，只存哈希"
+  }
+  personal_tokens {
+    string token_hash UK "CLI / MCP 用的个人令牌，只存哈希"
   }
 ```
 
@@ -354,7 +391,7 @@ kubectl -n prj-1 get application,deploy,svc,ingress # 某个项目在集群里�
 - **HTTPS 签发**需要真实域名，只验证了 cert-manager 的安装路径；
 - 面板只在 Chrome 里自动化验证过，Safari / Firefox 未测；
 - 单节点设计（registry 的 hostPort、SQLite 单文件），多节点需要改造；
-- 没有用户体系：一个 token 管全部。
+- 团队模型是"所有人看到所有项目"，没有按项目划分权限；成员来自内置 Dex，尚未对接 GitHub、LDAP 等外部账号源。
 
 ## 12. 接下来可以做什么
 

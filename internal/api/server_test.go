@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cuixiaojun001/slipway/internal/auth"
 	"github.com/cuixiaojun001/slipway/internal/github"
 	"github.com/cuixiaojun001/slipway/internal/store"
 )
@@ -600,6 +601,144 @@ func TestGitHubOneClickSetup(t *testing.T) {
 	}
 	if h.srv.githubApp().Configured() {
 		t.Fatal("app should be forgotten after disconnect")
+	}
+}
+
+// newAccountHarness wires a provider with sessions and tokens but no OIDC discovery;
+// the static token keeps the token-based helpers of this file working.
+func newAccountHarness(t *testing.T, d *fakeDeployer) *harness {
+	t.Helper()
+	h := newHarness(t, d)
+	h.srv.SetAuth(auth.NewWithoutDiscovery(auth.Config{StaticToken: "secret"}, h.store), nil)
+	return h
+}
+
+func sessionCookie(t *testing.T, h *harness, email string) *http.Cookie {
+	t.Helper()
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	w := httptest.NewRecorder()
+	if err := h.srv.authn.StartSession(w, r, email); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range w.Result().Cookies() {
+		if c.Name == auth.SessionCookie {
+			return c
+		}
+	}
+	t.Fatal("no session cookie set")
+	return nil
+}
+
+func doWithCookie(h *harness, method, path, body string, c *http.Cookie) *httptest.ResponseRecorder {
+	var rd io.Reader
+	if body != "" {
+		rd = strings.NewReader(body)
+	}
+	req := httptest.NewRequest(method, path, rd)
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.AddCookie(c)
+	rec := httptest.NewRecorder()
+	h.handler.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestAccountSetupAndSessions(t *testing.T) {
+	h := newAccountHarness(t, &fakeDeployer{image: "img"})
+	if rec := h.do("GET", "/auth/status", "", false); !strings.Contains(rec.Body.String(), `"login":true,"needsSetup":true`) {
+		t.Fatalf("fresh status: %s", rec.Body)
+	}
+	if rec := h.do("POST", "/auth/setup", `{"email":"root@example.com","password":"short"}`, false); rec.Code != http.StatusBadRequest {
+		t.Fatalf("weak password accepted: %d", rec.Code)
+	}
+	if rec := h.do("POST", "/auth/setup", `{"email":"root@example.com","password":"a-long-password"}`, false); rec.Code != http.StatusCreated {
+		t.Fatalf("setup: %d %s", rec.Code, rec.Body)
+	}
+	if rec := h.do("POST", "/auth/setup", `{"email":"evil@example.com","password":"a-long-password"}`, false); rec.Code != http.StatusForbidden {
+		t.Fatalf("second setup must be refused: %d", rec.Code)
+	}
+	if rec := h.do("GET", "/auth/status", "", false); !strings.Contains(rec.Body.String(), `"needsSetup":false`) {
+		t.Fatalf("status after setup: %s", rec.Body)
+	}
+
+	// A session authenticates like a token and reports the signed-in user.
+	admin := sessionCookie(t, h, "root@example.com")
+	if rec := doWithCookie(h, "GET", "/auth/status", "", admin); !strings.Contains(rec.Body.String(), `"admin":true`) {
+		t.Fatalf("status with admin session: %s", rec.Body)
+	}
+	if rec := doWithCookie(h, "GET", "/projects", "", admin); rec.Code != http.StatusOK {
+		t.Fatalf("session must admit API calls: %d", rec.Code)
+	}
+	if rec := doWithCookie(h, "POST", "/users", `{"email":"dev@example.com","password":"member-pass"}`, admin); rec.Code != http.StatusCreated {
+		t.Fatalf("admin invites: %d %s", rec.Code, rec.Body)
+	}
+	member := sessionCookie(t, h, "dev@example.com")
+	if rec := doWithCookie(h, "GET", "/users", "", member); rec.Code != http.StatusForbidden {
+		t.Fatalf("members must not list users: %d", rec.Code)
+	}
+	if rec := doWithCookie(h, "GET", "/auth/status", "", member); !strings.Contains(rec.Body.String(), `"admin":false`) {
+		t.Fatalf("member status: %s", rec.Body)
+	}
+	// Sessions expire server-side on logout.
+	if rec := doWithCookie(h, "POST", "/auth/logout", "", member); rec.Code != http.StatusNoContent {
+		t.Fatalf("logout: %d", rec.Code)
+	}
+	if rec := doWithCookie(h, "GET", "/projects", "", member); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("session must be invalid after logout: %d", rec.Code)
+	}
+}
+
+func TestPersonalTokensAndDeviceLogin(t *testing.T) {
+	h := newAccountHarness(t, &fakeDeployer{image: "img"})
+	if err := h.store.UpsertUser(context.Background(), "dev@example.com", store.RoleMember); err != nil {
+		t.Fatal(err)
+	}
+	member := sessionCookie(t, h, "dev@example.com")
+	rec := doWithCookie(h, "POST", "/tokens", `{"name":"laptop"}`, member)
+	if rec.Code != http.StatusCreated || !strings.Contains(rec.Body.String(), `"token":"slw_`) {
+		t.Fatalf("create token: %d %s", rec.Code, rec.Body)
+	}
+	var created struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &created)
+	req := httptest.NewRequest(http.MethodGet, "/auth/status", nil)
+	req.Header.Set("Authorization", "Bearer "+created.Token)
+	rec = httptest.NewRecorder()
+	h.handler.ServeHTTP(rec, req)
+	if !strings.Contains(rec.Body.String(), `"email":"dev@example.com"`) {
+		t.Fatalf("personal token must identify its owner: %s", rec.Body)
+	}
+	if rec := doWithCookie(h, "GET", "/tokens", "", member); !strings.Contains(rec.Body.String(), `"name":"laptop"`) {
+		t.Fatalf("tokens are listed per owner: %s", rec.Body)
+	}
+
+	// Device flow: start, approve from the member's browser, poll from the CLI.
+	start := h.do("POST", "/auth/device/start", "{}", false)
+	var dev struct {
+		DeviceCode string `json:"deviceCode"`
+		UserCode   string `json:"userCode"`
+	}
+	_ = json.Unmarshal(start.Body.Bytes(), &dev)
+	if dev.DeviceCode == "" || len(dev.UserCode) != 9 {
+		t.Fatalf("device start: %s", start.Body)
+	}
+	poll := func() *httptest.ResponseRecorder {
+		return h.do("POST", "/auth/device/token", fmt.Sprintf(`{"deviceCode":%q}`, dev.DeviceCode), false)
+	}
+	if rec := poll(); rec.Code != http.StatusPreconditionRequired {
+		t.Fatalf("pending poll must be 428, got %d", rec.Code)
+	}
+	if rec := doWithCookie(h, "POST", "/auth/device/authorize", fmt.Sprintf(`{"userCode":%q}`, strings.ToLower(dev.UserCode)), member); rec.Code != http.StatusNoContent {
+		t.Fatalf("authorize: %d %s", rec.Code, rec.Body)
+	}
+	rec = poll()
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"token":"slw_`) || !strings.Contains(rec.Body.String(), `"email":"dev@example.com"`) {
+		t.Fatalf("authorized poll: %d %s", rec.Code, rec.Body)
+	}
+	if rec := poll(); rec.Code != http.StatusBadRequest {
+		t.Fatalf("a device code is single use: %d", rec.Code)
 	}
 }
 

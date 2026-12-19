@@ -1,24 +1,78 @@
 import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { clearToken, getToken, navigate, setToken } from "./api";
-import { Icon } from "./components/ui";
+import { api, clearToken, getToken, navigate, setToken } from "./api";
+import { AppShell, Crumb, ErrorNote } from "./components/ui";
 import { Dashboard } from "./pages/Dashboard";
 import { ProjectPage } from "./pages/ProjectPage";
 import { GitHubSettings } from "./pages/GitHubSettings";
+import { AccountLogin, DeviceAuthorize, Setup, Team, Tokens, useAuth } from "./pages/Account";
 import "./styles.css";
 
-type Route = { page: "home" } | { page: "github" } | { page: "project"; name: string; deployment?: string };
+type Route =
+  | { page: "home" }
+  | { page: "github" }
+  | { page: "tokens" }
+  | { page: "team" }
+  | { page: "device" }
+  | { page: "login" }
+  | { page: "project"; name: string; deployment?: string };
 
 function parseRoute(): Route {
-  const match = window.location.pathname.match(/^\/p\/([^/]+)\/?$/);
+  const path = window.location.pathname.replace(/\/+$/, "");
+  const match = path.match(/^\/p\/([^/]+)$/);
   if (match) {
     return { page: "project", name: decodeURIComponent(match[1]), deployment: new URLSearchParams(window.location.search).get("deployment") ?? undefined };
   }
-  if (window.location.pathname.replace(/\/+$/, "") === "/settings/github") return { page: "github" };
+  switch (path) {
+    case "/settings/github": return { page: "github" };
+    case "/settings/tokens": return { page: "tokens" };
+    case "/settings/team": return { page: "team" };
+    case "/device": return { page: "device" };
+    case "/login": return { page: "login" };
+  }
   return { page: "home" };
 }
 
-function Login({ onDone }: { onDone: () => void }) {
+function App() {
+  const [route, setRoute] = useState<Route>(parseRoute());
+  const status = useAuth();
+  const [authed, setAuthed] = useState(getToken() !== "");
+
+  useEffect(() => {
+    const update = () => setRoute(parseRoute());
+    window.addEventListener("popstate", update);
+    return () => window.removeEventListener("popstate", update);
+  }, []);
+
+  useEffect(() => {
+    const unauthorized = () => setAuthed(false);
+    window.addEventListener("slipway:unauthorized", unauthorized);
+    return () => window.removeEventListener("slipway:unauthorized", unauthorized);
+  }, []);
+
+  if (!status) return null;
+
+  if (status.login) {
+    api.setAccountMode();
+    if (status.needsSetup) return <Setup />;
+    if (!status.user) return <AccountLogin status={status} />;
+    const me = status.user;
+    if (route.page === "device") return <DeviceAuthorize email={me.email} />;
+    if (route.page === "tokens") return <Tokens email={me.email} />;
+    if (route.page === "team") return me.admin ? <Team me={me.email} /> : <AppShell breadcrumb={<Crumb items={[{ label: "Team" }]} />}><ErrorNote error="Only administrators can manage accounts." /></AppShell>;
+    if (route.page === "project") return <ProjectPage key={route.name + (route.deployment ?? "")} name={route.name} initialDeployment={route.deployment} />;
+    if (route.page === "github") return <GitHubSettings />;
+    return <Dashboard />;
+  }
+
+  // Token mode: the installation has no accounts configured.
+  if (!authed) return <TokenLogin onDone={() => setAuthed(true)} />;
+  if (route.page === "project") return <ProjectPage key={route.name + (route.deployment ?? "")} name={route.name} initialDeployment={route.deployment} />;
+  if (route.page === "github") return <GitHubSettings />;
+  return <Dashboard />;
+}
+
+function TokenLogin({ onDone }: { onDone: () => void }) {
   const [token, setLocal] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -28,6 +82,7 @@ function Login({ onDone }: { onDone: () => void }) {
     setBusy(true);
     setError("");
     setToken(token);
+    api.setTokenMode();
     try {
       const res = await fetch(`${import.meta.env.VITE_API_URL ?? ""}/projects`, { headers: { Authorization: `Bearer ${token}` } });
       if (!res.ok) throw new Error(res.status === 401 ? "That token was rejected." : `The server answered ${res.status}.`);
@@ -47,46 +102,14 @@ function Login({ onDone }: { onDone: () => void }) {
         <h1>Ship your AI-coded apps</h1>
         <p className="muted">Sign in with the token printed by the installer. Find it with <code>slipway status</code>.</p>
         <form className="card login-card" onSubmit={submit}>
-          <label className="field">
-            <span>Token</span>
-            <input autoFocus type="password" value={token} onChange={(e) => setLocal(e.target.value)} placeholder="Paste your token" />
-          </label>
+          <label className="field"><span>Token</span><input autoFocus type="password" value={token} onChange={(e) => setLocal(e.target.value)} placeholder="Paste your token" /></label>
           {error && <div className="alert alert-error">{error}</div>}
           <button className="btn btn-primary btn-block" disabled={busy || token.length < 8}>{busy ? "Checking…" : "Continue"}</button>
         </form>
       </div>
-      <div className="login-aside">
-        <div className="login-features">
-          <div><Icon.rocket size={18} /><div><strong>Deploy anything</strong><span className="muted">Next.js, Vite, FastAPI, plain HTML or your own Dockerfile</span></div></div>
-          <div><Icon.database size={18} /><div><strong>One-click Postgres</strong><span className="muted">DATABASE_URL injected on the next deploy</span></div></div>
-          <div><Icon.github size={18} /><div><strong>Built for AI agents</strong><span className="muted">Ship from Claude Code or Cursor with slipway mcp</span></div></div>
-        </div>
-      </div>
+      <div className="login-aside" />
     </div>
   );
-}
-
-function App() {
-  const [route, setRoute] = useState<Route>(parseRoute());
-  const [authed, setAuthed] = useState(getToken() !== "");
-
-  useEffect(() => {
-    const update = () => setRoute(parseRoute());
-    window.addEventListener("popstate", update);
-    return () => window.removeEventListener("popstate", update);
-  }, []);
-
-  useEffect(() => {
-    const unauthorized = () => setAuthed(false);
-    window.addEventListener("slipway:unauthorized", unauthorized);
-    return () => window.removeEventListener("slipway:unauthorized", unauthorized);
-  }, []);
-
-  if (!authed) return <Login onDone={() => setAuthed(true)} />;
-
-  if (route.page === "github") return <GitHubSettings />;
-  if (route.page === "project") return <ProjectPage key={route.name + (route.deployment ?? "")} name={route.name} initialDeployment={route.deployment} />;
-  return <Dashboard />;
 }
 
 createRoot(document.getElementById("root")!).render(

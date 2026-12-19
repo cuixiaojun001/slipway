@@ -52,6 +52,9 @@ func NewKube() (*Kube, error) {
 	return &Kube{client: client, dynamic: dyn}, nil
 }
 
+// Kubernetes exposes the client set for other platform components such as Dex management.
+func (k *Kube) Kubernetes() kubernetes.Interface { return k.client }
+
 func (k *Kube) EnsureNamespace(ctx context.Context, name string) error {
 	if _, err := k.client.CoreV1().Namespaces().Get(ctx, name, metav1.GetOptions{}); err == nil || !apierrors.IsNotFound(err) {
 		return err

@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cuixiaojun001/slipway/internal/auth"
 	"github.com/cuixiaojun001/slipway/internal/detect"
 	"github.com/cuixiaojun001/slipway/internal/github"
 	"github.com/cuixiaojun001/slipway/internal/intake"
@@ -52,11 +53,14 @@ type DBProvisioner interface {
 }
 
 type Server struct {
-	store    *store.Store
-	cfg      Config
-	deployer Deployer
-	db       DBProvisioner
-	github   *github.App
+	store      *store.Store
+	cfg        Config
+	deployer   Deployer
+	db         DBProvisioner
+	github     *github.App
+	authn      *auth.Provider
+	users      dexUsers
+	oidcStates sync.Map // pending OIDC login states
 
 	// cloneRepo is swappable so tests never touch the network.
 	cloneRepo    func(ctx context.Context, url, branch, dest string) error
@@ -97,7 +101,22 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /projects/{name}/env/{key}", s.auth(s.handleSetEnv))
 	mux.HandleFunc("DELETE /projects/{name}/env/{key}", s.auth(s.handleDeleteEnv))
 	mux.HandleFunc("GET /projects/{name}/deployments", s.auth(s.handleListDeployments))
+	mux.HandleFunc("GET /auth/status", s.handleAuthStatus)
+	mux.HandleFunc("GET /auth/login", s.handleLogin)
+	mux.HandleFunc("GET /auth/callback", s.handleLoginCallback)
+	mux.HandleFunc("POST /auth/logout", s.auth(s.handleLogout))
+	mux.HandleFunc("POST /auth/setup", s.handleSetup)
+	mux.HandleFunc("POST /auth/device/start", s.handleDeviceStart)
+	mux.HandleFunc("POST /auth/device/token", s.handleDeviceToken)
 	mux.HandleFunc("GET /deployments", s.auth(s.handleRecentDeployments))
+	mux.HandleFunc("GET /users", s.auth(s.requireAdmin(s.handleListUsers)))
+	mux.HandleFunc("POST /users", s.auth(s.requireAdmin(s.handleCreateUser)))
+	mux.HandleFunc("PATCH /users/{email}", s.auth(s.requireAdmin(s.handleUpdateUserRole)))
+	mux.HandleFunc("DELETE /users/{email}", s.auth(s.requireAdmin(s.handleDeleteUser)))
+	mux.HandleFunc("GET /tokens", s.auth(s.handleListTokens))
+	mux.HandleFunc("POST /tokens", s.auth(s.handleCreateToken))
+	mux.HandleFunc("DELETE /tokens/{id}", s.auth(s.handleDeleteToken))
+	mux.HandleFunc("POST /auth/device/authorize", s.auth(s.handleDeviceAuthorize))
 	mux.HandleFunc("GET /github/status", s.auth(s.handleGitHubStatus))
 	mux.HandleFunc("POST /github/setup/start", s.auth(s.handleGitHubSetupStart))
 	mux.HandleFunc("GET /github/setup/callback", s.handleGitHubSetupCallback)
@@ -128,8 +147,20 @@ func withCORS(next http.Handler) http.Handler {
 	})
 }
 
+// auth admits requests that carry a browser session, a personal token or, when
+// account sign-in is not configured, the single static token.
 func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if s.authn.Enabled() {
+			id, ok := s.authn.Identity(r)
+			if !ok {
+				w.Header().Set("WWW-Authenticate", `Bearer realm="slipway"`)
+				writeErr(w, http.StatusUnauthorized, "sign in or provide a personal token")
+				return
+			}
+			next(w, r.WithContext(context.WithValue(r.Context(), identityKey{}, id)))
+			return
+		}
 		got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if s.cfg.Token == "" || subtle.ConstantTimeCompare([]byte(got), []byte(s.cfg.Token)) != 1 {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="slipway"`)

@@ -17,6 +17,7 @@ AI coding tools let anyone produce working code, but "it works on my machine" is
 - **AI agents**: `slipway mcp` exposes the same powers as [Model Context Protocol](https://modelcontextprotocol) tools, so Claude Code or Cursor can ship for you.
 - **Frameworks**: Next.js, Vite, Node, FastAPI, Flask, Streamlit, Go, PHP, Rust and plain HTML sites are detected automatically; a `Dockerfile` in the project always wins.
 - **Data**: one command creates a Postgres database per project and injects `DATABASE_URL`.
+- **Accounts and teams**: a bundled Dex identity provider; create the first administrator from the dashboard, invite teammates, admin and member roles. The CLI and MCP clients sign in with a device code; scripts can use personal tokens.
 - **GitHub integration**: create a GitHub App in one click from the dashboard, then deploy your own (including private) repositories and redeploy on every push (needs an https server address).
 - **HTTPS**: pass an email to the installer and every app gets a Let's Encrypt certificate.
 
@@ -45,10 +46,10 @@ curl -fsSL https://raw.githubusercontent.com/cuixiaojun001/slipway/main/install/
   ... | sudo bash -s -- --mirror https://docker.1ms.run
 ```
 
-The installer prints the dashboard URL (`http://slipway.<host>`), the API address and your token. Sign in with the token, then drop a zip or paste a public Git URL into **Add Project**, or use the CLI:
+The installer prints the dashboard URL (`http://slipway.<host>`) and the API address. Open the dashboard once to create the first administrator account, then drop a zip or paste a public Git URL into **Add Project**. The CLI signs in through the dashboard with a code:
 
 ```bash
-slipway login http://api.<host> --token <token>
+slipway login http://api.<host>  # opens the dashboard to approve a code
 cd my-app && slipway deploy      # uploads the folder, builds it in the cluster, prints the URL
 slipway deploy --repo https://github.com/you/your-app   # or deploy a public Git repository
 slipway env set OPENAI_API_KEY=sk-...   # injected on the next deploy
@@ -78,11 +79,10 @@ cd examples/next-app && ../../bin/slipway deploy
 open http://slipway.127.0.0.1.nip.io
 ```
 
-Set `BASE_DOMAIN=<LAN-IP>.nip.io` to reach the apps from a phone on the same network. The dashboard lives in `web/` (Vite + React) and is embedded into the server binary; run `npm run build` in `web/` after changing it.
+Set `BASE_DOMAIN=<LAN-IP>.nip.io` to reach the apps from a phone on the same network. Scripts and CI can use `slipway login <url> --token <personal token>` (create one on the dashboard's Personal tokens page); the installer's `--automation-token` provisions an administrator-level static token. The dashboard lives in `web/` (Vite + React) and is embedded into the server binary; run `npm run build` in `web/` after changing it.
 
 ## Roadmap
 
-- [ ] Teams and multiple users
 - [ ] Multi-cluster delivery through KubeVela policies
 - [ ] Packaged CLI releases for Linux and macOS
 

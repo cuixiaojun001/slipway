@@ -280,25 +280,63 @@ var (
 )
 
 var loginCmd = &cobra.Command{
-	Use:   "login <server-url> --token <token>",
-	Short: "Save the server address and token printed by the installer",
+	Use:   "login <server-url> [--token <token>]",
+	Short: "Sign in with your Slipway account (opens the dashboard) or a personal token",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if tokenFlag == "" {
-			return errors.New("--token is required")
+		serverURL := strings.TrimRight(args[0], "/")
+		if tokenFlag != "" {
+			cfg := config{ServerURL: serverURL, Token: tokenFlag}
+			probe := &client{base: serverURL, token: tokenFlag, http: &http.Client{Timeout: 15 * time.Second}}
+			var projects []project
+			if err := probe.json(http.MethodGet, "/projects", nil, &projects); err != nil {
+				return fmt.Errorf("cannot reach %s with that token: %w", serverURL, err)
+			}
+			if err := saveConfig(cfg); err != nil {
+				return err
+			}
+			fmt.Printf("logged in to %s with a token\n", serverURL)
+			return nil
 		}
-		cfg := config{ServerURL: args[0], Token: tokenFlag}
-		c := newClient(cfg)
-		probe := &client{base: c.base, token: c.token, http: &http.Client{Timeout: 15 * time.Second}}
-		var projects []project
-		if err := probe.json(http.MethodGet, "/projects", nil, &projects); err != nil {
-			return fmt.Errorf("cannot reach %s: %w", cfg.ServerURL, err)
+		c := &client{base: serverURL, http: &http.Client{}}
+		var start struct {
+			DeviceCode      string `json:"deviceCode"`
+			UserCode        string `json:"userCode"`
+			VerificationURL string `json:"verificationUrl"`
+			ExpiresIn       int    `json:"expiresIn"`
+			Interval        int    `json:"interval"`
 		}
-		if err := saveConfig(cfg); err != nil {
+		if err := c.json(http.MethodPost, "/auth/device/start", struct{}{}, &start); err != nil {
+			ae := &apiError{}
+			if errors.As(err, &ae) && ae.status == http.StatusNotImplemented {
+				return fmt.Errorf("%s uses token authentication: run slipway login %s --token <token>", serverURL, serverURL)
+			}
 			return err
 		}
-		fmt.Printf("logged in to %s\n", cfg.ServerURL)
-		return nil
+		interval := time.Duration(max(start.Interval, 1)) * time.Second
+		deadline := time.Now().Add(time.Duration(start.ExpiresIn) * time.Second)
+		fmt.Printf("Open %s and enter the code: %s\n", start.VerificationURL, start.UserCode)
+		fmt.Println("Waiting for approval…")
+		for time.Now().Before(deadline) {
+			var out struct {
+				Token string `json:"token"`
+				Email string `json:"email"`
+			}
+			err := c.json(http.MethodPost, "/auth/device/token", map[string]string{"deviceCode": start.DeviceCode}, &out)
+			if err == nil {
+				if err := saveConfig(config{ServerURL: serverURL, Token: out.Token}); err != nil {
+					return err
+				}
+				fmt.Printf("Logged in to %s as %s\n", serverURL, out.Email)
+				return nil
+			}
+			ae := &apiError{}
+			if !errors.As(err, &ae) || ae.status != http.StatusPreconditionRequired {
+				return err
+			}
+			time.Sleep(interval)
+		}
+		return errors.New("login timed out; run slipway login again")
 	},
 }
 

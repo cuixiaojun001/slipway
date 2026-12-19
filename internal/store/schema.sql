@@ -44,6 +44,36 @@ CREATE TABLE IF NOT EXISTS env_bindings (
     PRIMARY KEY (project_id, key)
 );
 
+CREATE TABLE IF NOT EXISTS users (
+    email       TEXT PRIMARY KEY,
+    role        TEXT NOT NULL CHECK (role IN ('admin', 'member')),
+    created_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash  TEXT PRIMARY KEY,
+    email       TEXT NOT NULL REFERENCES users(email) ON DELETE CASCADE,
+    expires_at  TEXT NOT NULL,
+    created_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS personal_tokens (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    email        TEXT NOT NULL REFERENCES users(email) ON DELETE CASCADE,
+    name         TEXT NOT NULL,
+    token_hash   TEXT NOT NULL UNIQUE,
+    created_at   TEXT NOT NULL,
+    last_used_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS device_codes (
+    code_hash   TEXT PRIMARY KEY,
+    user_code   TEXT NOT NULL UNIQUE,
+    email       TEXT NOT NULL DEFAULT '',
+    expires_at  TEXT NOT NULL,
+    created_at  TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS settings (
     key    TEXT PRIMARY KEY,
     value  TEXT NOT NULL

@@ -30,6 +30,8 @@ export const Icon = {
   alert: (p: IconProps) => <Svg {...p}><path d="M12 3 2 20h20z" /><path d="M12 10v4M12 17h.01" /></Svg>,
   globe: (p: IconProps) => <Svg {...p}><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" /></Svg>,
   upload: (p: IconProps) => <Svg {...p}><path d="M12 16V4M6 10l6-6 6 6" /><path d="M4 20h16" /></Svg>,
+  user: (p: IconProps) => <Svg {...p}><circle cx="12" cy="8" r="4" /><path d="M4 21a8 8 0 0 1 16 0" /></Svg>,
+  users: (p: IconProps) => <Svg {...p}><circle cx="9" cy="8" r="3.5" /><path d="M2 20a7 7 0 0 1 14 0" /><circle cx="17" cy="9" r="2.5" /><path d="M16 15a5 5 0 0 1 6 5" /></Svg>,
 };
 
 /* ---------- status ---------- */
@@ -91,7 +93,9 @@ export function Topbar({ breadcrumb, actions }: { breadcrumb: ReactNode; actions
 
 export { Crumb };
 
-function Sidebar() {
+export function Sidebar() {
+  const [user, setUser] = useState<{ email: string; admin: boolean } | null>(null);
+  useEffect(() => { api.authStatus().then((s) => setUser(s.user)).catch(() => {}); }, []);
   return (
     <aside className="sidebar">
       <a className="brand" href="/" onClick={(e) => { e.preventDefault(); navigate("/"); }}>
@@ -116,9 +120,19 @@ function Sidebar() {
           <Icon.github /> GitHub
         </a>
       </nav>
+      {user && (
+        <>
+          <div className="sidenav-group">Account</div>
+          <nav className="sidenav">
+            <a className="sidenav-item" href="/settings/tokens" onClick={(e) => { e.preventDefault(); navigate("/settings/tokens"); }}><Icon.key /> Personal tokens</a>
+            {user.admin && <a className="sidenav-item" href="/settings/team" onClick={(e) => { e.preventDefault(); navigate("/settings/team"); }}><Icon.users /> Team</a>}
+          </nav>
+        </>
+      )}
       <div className="sidebar-bottom">
+        {user && <div className="server-pill user-pill" title={user.email}><Icon.user size={13} /> <span>{user.email}</span></div>}
         <div className="server-pill"><span className="status-icon ok"><Svg size={12}><path d="M5 12l5 5L19 7" /></Svg></span> Server connected</div>
-        <button className="btn btn-ghost btn-sm btn-block" onClick={() => { localStorage.removeItem("slipway.token"); window.location.reload(); }}>
+        <button className="btn btn-ghost btn-sm btn-block" onClick={async () => { if (user) { await api.logout(); window.location.href = "/login"; } else { localStorage.removeItem("slipway.token"); window.location.reload(); } }}>
           <Icon.logout size={14} /> Sign out
         </button>
       </div>
