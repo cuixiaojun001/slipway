@@ -45,6 +45,7 @@ kubectl -n slipway create configmap slipway-config \
   --from-literal=SLIPWAY_POSTGRES_PORT=5432 \
   --from-literal=SLIPWAY_POSTGRES_USER=postgres \
   --from-literal=SLIPWAY_POSTGRES_ADMIN_DB=postgres \
+  --from-literal=SLIPWAY_PUBLIC_API_URL="http://localhost" \
   --dry-run=client -o yaml | kubectl apply -f -
 cat <<EOF | kubectl apply -f -
 apiVersion: networking.k8s.io/v1
@@ -66,6 +67,9 @@ spec:
                 port:
                   number: 8080
     - host: slipway.${BASE_DOMAIN}
+      http: *paths
+    # http://localhost is the one http origin GitHub accepts for app callbacks in development.
+    - host: localhost
       http: *paths
 EOF
 

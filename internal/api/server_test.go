@@ -564,8 +564,13 @@ func TestGitHubOneClickSetup(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &start); err != nil {
 		t.Fatal(err)
 	}
+	hooks := start.Manifest["hook_attributes"].(map[string]any)
+	redirect, _ := start.Manifest["redirect_url"].(string)
 	if start.PostUrl != "https://github.com/settings/apps/new" || start.State == "" || start.Manifest["default_events"].([]any)[0] != "push" {
 		t.Fatalf("start = %+v", start)
+	}
+	if redirect != "http://api.apps.test/github/setup/callback?state="+start.State || hooks["url"] != "http://api.apps.test/webhooks/github" {
+		t.Fatalf("redirect/webhook must use the public origin and the callback route: %q %q", redirect, hooks["url"])
 	}
 
 	// A forged or expired state is rejected.

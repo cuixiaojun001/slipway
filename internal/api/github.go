@@ -67,13 +67,19 @@ func (s *Server) githubApp() *github.App {
 	return github.New(id, []byte(key), secret, slug)
 }
 
-func (s *Server) webhookURL() string {
+// publicOrigin is where GitHub can reach this server's API.
+func (s *Server) publicOrigin() string {
+	if s.cfg.PublicURL != "" {
+		return strings.TrimRight(s.cfg.PublicURL, "/")
+	}
 	scheme := "https"
 	if !s.cfg.TLS {
 		scheme = "http"
 	}
-	return fmt.Sprintf("%s://api.%s/webhooks/github", scheme, s.cfg.BaseDomain)
+	return fmt.Sprintf("%s://api.%s", scheme, s.cfg.BaseDomain)
 }
+
+func (s *Server) webhookURL() string { return s.publicOrigin() + "/webhooks/github" }
 
 func (s *Server) homeURL() string {
 	scheme := "https"
@@ -111,11 +117,11 @@ func (s *Server) handleGitHubSetupStart(w http.ResponseWriter, r *http.Request) 
 	}
 	s.setupStates.Store(secret, setupState{secret: secret, expiry: time.Now().Add(setupStateTTL)})
 
-	callback := s.webhookURL()[:strings.LastIndex(s.webhookURL(), "/")] + "/setup/callback"
+	callback := s.publicOrigin() + "/github/setup/callback?state=" + secret
 	writeJSON(w, http.StatusOK, map[string]any{
 		"postUrl":  "https://github.com/settings/apps/new",
 		"state":    secret,
-		"manifest": github.Manifest(name, s.homeURL(), s.webhookURL(), callback+"?state="+secret),
+		"manifest": github.Manifest(name, s.homeURL(), s.webhookURL(), callback),
 	})
 }
 

@@ -62,7 +62,12 @@ func run() error {
 		}
 	}
 
-	srv := api.New(st, api.Config{Token: token, BaseDomain: baseDomain, TLS: os.Getenv("SLIPWAY_TLS") == "true"}, dep, prov)
+	srv := api.New(st, api.Config{
+		Token:      token,
+		BaseDomain: baseDomain,
+		TLS:        os.Getenv("SLIPWAY_TLS") == "true",
+		PublicURL:  env("SLIPWAY_PUBLIC_API_URL", ""),
+	}, dep, prov)
 	if appID := os.Getenv("SLIPWAY_GITHUB_APP_ID"); appID != "" && os.Getenv("SLIPWAY_GITHUB_PRIVATE_KEY") != "" {
 		srv.SetGitHub(github.New(appID, []byte(os.Getenv("SLIPWAY_GITHUB_PRIVATE_KEY")), os.Getenv("SLIPWAY_GITHUB_WEBHOOK_SECRET"), env("SLIPWAY_GITHUB_APP_SLUG", "")))
 	}

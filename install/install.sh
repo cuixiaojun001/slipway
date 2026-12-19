@@ -159,6 +159,10 @@ else
   BASE_DOMAIN="$DOMAIN"
 fi
 
+SCHEME="http"
+if [ "$TLS" = "true" ]; then
+  SCHEME="https"
+fi
 kubectl create namespace slipway --dry-run=client -o yaml | kubectl apply -f -
 
 # Keep existing secrets on re-runs so the token and the database password stay stable.
@@ -183,6 +187,7 @@ kubectl -n slipway create configmap slipway-config \
   --from-literal=SLIPWAY_POSTGRES_USER=postgres \
   --from-literal=SLIPWAY_POSTGRES_ADMIN_DB=postgres \
   --from-literal=SLIPWAY_GITHUB_APP_SLUG="$GH_APP_SLUG" \
+  --from-literal=SLIPWAY_PUBLIC_API_URL="$SCHEME://api.$BASE_DOMAIN" \
   --dry-run=client -o yaml | kubectl apply -f -
 
 if [ -n "$GH_APP_ID" ]; then
@@ -279,10 +284,6 @@ if [ "$SKIP_CLI" -eq 0 ] && ! command -v slipway >/dev/null 2>&1; then
 fi
 
 # ---------------------------------------------------------------------------
-SCHEME="http"
-if [ "$TLS" = "true" ]; then
-  SCHEME="https"
-fi
 log "Slipway is up"
 cat <<EOF
 

@@ -28,6 +28,9 @@ type Config struct {
 	Token      string
 	BaseDomain string
 	TLS        bool
+	// PublicURL is the origin GitHub must call back on, e.g. https://api.example.com
+	// or http://localhost during development. Empty derives it from BaseDomain and TLS.
+	PublicURL string
 }
 
 // DeployRequest is one build-and-rollout run for a deployment.
