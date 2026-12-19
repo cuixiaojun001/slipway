@@ -305,7 +305,10 @@ data:
         secret: $OIDC_SECRET
     staticPasswords: []
 DEX_EOF
+# KubeVela applies addon resources asynchronously; wait for the objects before their rollouts.
 for d in slipway-buildkit slipway-dex slipway-server; do
+  n=0
+  until kubectl -n slipway get "deployment/$d" >/dev/null 2>&1 || [ $n -ge 60 ]; do sleep 2; n=$((n+1)); done
   kubectl -n slipway rollout status "deployment/$d" --timeout=600s
 done
 kubectl -n slipway rollout status statefulset/slipway-postgres --timeout=600s

@@ -145,6 +145,8 @@ k3d image import "$IMAGE" -c "$CLUSTER"
 kubectl -n slipway set image deployment/slipway-server server="$IMAGE"
 
 for d in slipway-buildkit slipway-dex slipway-server; do
+  n=0
+  until kubectl -n slipway get "deployment/$d" >/dev/null 2>&1 || [ $n -ge 60 ]; do sleep 2; n=$((n+1)); done
   kubectl -n slipway rollout status "deployment/$d" --timeout=600s
 done
 kubectl -n slipway wait --for=condition=Ready pod/slipway-postgres-0 --timeout=300s
