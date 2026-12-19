@@ -170,7 +170,7 @@ fi
 kubectl create namespace slipway --dry-run=client -o yaml | kubectl apply -f -
 
 # Secrets survive re-runs: read what exists, generate what is missing.
-existing() { kubectl -n slipway get secret slipway-secrets -o "jsonpath={.data.$1}" 2>/dev/null | base64 -d 2>/dev/null; }
+existing() { kubectl -n slipway get secret slipway-secrets -o "jsonpath={.data.$1}" 2>/dev/null | base64 -d 2>/dev/null || true; }
 PG_PASSWORD="$(existing SLIPWAY_POSTGRES_PASSWORD)"; [ -n "$PG_PASSWORD" ] || PG_PASSWORD="$(openssl rand -hex 24)"
 OIDC_SECRET="$(existing SLIPWAY_OIDC_CLIENT_SECRET)"; [ -n "$OIDC_SECRET" ] || OIDC_SECRET="$(openssl rand -hex 24)"
 AUTOMATION_TOKEN="${AUTOMATION_TOKEN:-$(existing SLIPWAY_TOKEN)}"
