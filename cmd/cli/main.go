@@ -40,14 +40,23 @@ type deployment struct {
 	CreatedAt string `json:"createdAt"`
 }
 
+// version is set at build time with -ldflags "-X main.version=...".
+var version = "dev"
+
 var rootCmd = &cobra.Command{
 	Use:          "slipway",
 	Short:        "Ship AI-coded apps from the command line",
 	SilenceUsage: true,
 }
 
+var versionCmd = &cobra.Command{
+	Use:   "version",
+	Short: "Print the CLI version",
+	Run:   func(cmd *cobra.Command, args []string) { fmt.Println("slipway " + version) },
+}
+
 func init() {
-	rootCmd.AddCommand(loginCmd, deployCmd, statusCmd, logsCmd, dbCmd, envCmd, rollbackCmd, deleteCmd, mcpCmd)
+	rootCmd.AddCommand(versionCmd, loginCmd, deployCmd, statusCmd, logsCmd, dbCmd, envCmd, rollbackCmd, deleteCmd, mcpCmd)
 }
 
 func main() {
