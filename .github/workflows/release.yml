@@ -30,20 +30,36 @@ jobs:
       ALL_IN_ONE: ghcr.io/${{ github.repository }}/all-in-one
     steps:
       - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build and push
+      - name: Build and push the server image (amd64 and arm64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:dev
+            ${{ env.IMAGE }}:sha-${{ github.sha }}
+      - name: Vendor the vela CLI for the all-in-one build
         run: |
-          SHORT="${GITHUB_SHA::7}"
-          docker build -t "$IMAGE:dev" -t "$IMAGE:sha-$SHORT" .
-          docker push "$IMAGE:dev"
-          docker push "$IMAGE:sha-$SHORT"
           mkdir -p docker/vendor
           curl -fsSL "https://github.com/kubevela/kubevela/releases/download/v1.12.0/vela-v1.12.0-linux-amd64.tar.gz" -o docker/vendor/vela-linux-amd64.tar.gz
-          docker build -f Dockerfile.all-in-one --build-arg SERVER_IMAGE="$IMAGE:sha-$SHORT" -t "$ALL_IN_ONE:dev" -t "$ALL_IN_ONE:latest" .
-          docker push "$ALL_IN_ONE:dev"
-          docker push "$ALL_IN_ONE:latest"
-          echo "pushed $IMAGE:dev, :sha-$SHORT and $ALL_IN_ONE:dev, :latest"
+      - name: Build and push the all-in-one image (amd64 and arm64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.all-in-one
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-contexts: .
+          build-args: |
+            SERVER_IMAGE=${{ env.IMAGE }}:sha-${{ github.sha }}
+          tags: |
+            ${{ env.ALL_IN_ONE }}:dev
+            ${{ env.ALL_IN_ONE }}:latest
