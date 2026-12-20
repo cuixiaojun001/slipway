@@ -14,6 +14,7 @@ on:
       - docker/**
       - Dockerfile
       - Dockerfile.all-in-one
+      - .github/workflows/release.yml
       - go.mod
       - go.sum
   workflow_dispatch:
