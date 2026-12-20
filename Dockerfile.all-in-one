@@ -21,7 +21,7 @@ RUN ln -s /usr/local/bin/k3s /bin/k3s && ln -s /usr/local/bin/k3s /bin/container
 ENV PATH=/var/lib/rancher/k3s/data/cni:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # The CNI plugins and helper binaries k3s ships; restored into the data volume on first start.
 COPY --from=k3s /var/lib/rancher/k3s/data /k3s-bundle/data
-ARG VELA_VERSION=v1.12.0
+ARG VELA_VERSION=1.12.0
 # A vendored tarball in docker/vendor/ is used when present (offline builds); otherwise
 # the release is downloaded.
 COPY docker/vendor/ /vela-vendor/
