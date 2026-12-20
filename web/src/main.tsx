@@ -100,7 +100,7 @@ function TokenLogin({ onDone }: { onDone: () => void }) {
       <div className="login-panel">
         <div className="brand login-brand"><span className="brand-mark" /><span>Slipway</span></div>
         <h1>Ship your AI-coded apps</h1>
-        <p className="muted">Sign in with the token printed by the installer. Find it with <code>slipway status</code>.</p>
+        <p className="muted">Sign in with the automation token this server was installed with.</p>
         <form className="card login-card" onSubmit={submit}>
           <label className="field"><span>Token</span><input autoFocus type="password" value={token} onChange={(e) => setLocal(e.target.value)} placeholder="Paste your token" /></label>
           {error && <div className="alert alert-error">{error}</div>}
