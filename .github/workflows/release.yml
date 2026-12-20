@@ -57,7 +57,6 @@ jobs:
           file: Dockerfile.all-in-one
           platforms: linux/amd64,linux/arm64
           push: true
-          build-contexts: .
           build-args: |
             SERVER_IMAGE=${{ env.IMAGE }}:sha-${{ github.sha }}
           tags: |
