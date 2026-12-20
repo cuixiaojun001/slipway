@@ -47,19 +47,21 @@ jobs:
           tags: |
             ${{ env.IMAGE }}:dev
             ${{ env.IMAGE }}:sha-${{ github.sha }}
-      - name: Vendor the vela CLI for the all-in-one build
+      - name: Build and push the all-in-one image (amd64 and arm64)
+        env:
+          SHA: ${{ github.sha }}
+          VELA: https://github.com/kubevela/kubevela/releases/download/v1.12.0
         run: |
           mkdir -p docker/vendor
-          curl -fsSL "https://github.com/kubevela/kubevela/releases/download/v1.12.0/vela-v1.12.0-linux-amd64.tar.gz" -o docker/vendor/vela-linux-amd64.tar.gz
-      - name: Build and push the all-in-one image (amd64 and arm64)
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: Dockerfile.all-in-one
-          platforms: linux/amd64,linux/arm64
-          push: true
-          build-args: |
-            SERVER_IMAGE=${{ env.IMAGE }}:sha-${{ github.sha }}
-          tags: |
-            ${{ env.ALL_IN_ONE }}:dev
-            ${{ env.ALL_IN_ONE }}:latest
+          curl -fsSL "$VELA/vela-v1.12.0-linux-amd64.tar.gz" -o docker/vendor/vela-linux-amd64.tar.gz
+          curl -fsSL "$VELA/vela-v1.12.0-linux-arm64.tar.gz" -o docker/vendor/vela-linux-arm64.tar.gz
+          for arch in amd64 arm64; do
+            docker pull --platform "linux/$arch" "$IMAGE:sha-$SHA"
+            docker save "$IMAGE:sha-$SHA" -o "docker/vendor/server-$arch.tar"
+            docker buildx build --platform "linux/$arch" -f Dockerfile.all-in-one \
+              --build-arg SERVER_TAR="server-$arch.tar" --build-arg SERVER_IMAGE="$IMAGE:sha-$SHA" \
+              -t "$ALL_IN_ONE:tmp-$arch" --load .
+            docker push "$ALL_IN_ONE:tmp-$arch"
+          done
+          docker buildx imagetools create -t "$ALL_IN_ONE:latest" -t "$ALL_IN_ONE:dev" \
+            "$ALL_IN_ONE:tmp-amd64" "$ALL_IN_ONE:tmp-arm64"

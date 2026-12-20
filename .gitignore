@@ -11,3 +11,4 @@
 /web/dist/*
 !/web/dist/.gitkeep
 docker/vendor/*.tar.gz
+docker/vendor/*.tar

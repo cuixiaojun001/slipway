@@ -9,6 +9,7 @@ if [ ! -d /var/lib/rancher/k3s/data ]; then
 fi
 command -v kubectl >/dev/null || ln -sf /usr/local/bin/k3s /usr/local/bin/kubectl
 
+
 MIRROR="${SLIPWAY_DOCKER_MIRROR:-}"
 install -d /etc/rancher/k3s
 {

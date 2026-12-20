@@ -24,7 +24,7 @@ COPY --from=k3s /var/lib/rancher/k3s/data /k3s-bundle/data
 ARG VELA_VERSION=1.12.0
 # A vendored tarball in docker/vendor/ is used when present (offline builds); otherwise
 # the release is downloaded.
-COPY docker/vendor/ /vela-vendor/
+COPY docker/vendor/vela-linux-*.tar.gz /vela-vendor/
 RUN ARCH="$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')" && \
     if [ -f "/vela-vendor/vela-linux-${ARCH}.tar.gz" ]; then \
       tar -xzf "/vela-vendor/vela-linux-${ARCH}.tar.gz" -C /tmp; \
@@ -35,6 +35,10 @@ COPY install/ /slipway/install/
 COPY addon/ /slipway/addon/
 COPY docker/entrypoint.sh /entrypoint.sh
 COPY docker/installer.sh /installer.sh
+# The server image is baked in and imported into containerd at start, so the first
+# boot does not depend on reaching ghcr.io from inside the container.
+ARG SERVER_TAR
+COPY docker/vendor/${SERVER_TAR} /images/server.tar
 ARG SERVER_IMAGE=ghcr.io/cuixiaojun001/slipway/server:dev
 ENV SLIPWAY_SERVER_IMAGE=${SERVER_IMAGE}
 VOLUME /var/lib/rancher/k3s
