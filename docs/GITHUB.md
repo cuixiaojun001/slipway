@@ -1,53 +1,45 @@
 # GitHub integration
 
-Slipway has two independent GitHub features. They use different GitHub app types and can be enabled separately.
+Open **Integrations** (`/settings/github`) as a site administrator. GitHub sign-in and repository access are independent. Choose the integration for the task at hand.
 
-| Feature | For | GitHub side | Set up in |
-|---|---|---|---|
-| GitHub App | Deploy private repositories; redeploy on push | GitHub App, created for you | Dashboard, **GitHub** page |
-| GitHub sign-in | Let people log in with their GitHub account | OAuth App, you create it | Dashboard, **Team** page |
+| Goal | Setup | Works on localhost |
+|---|---|---|
+| Deploy a public Git URL | **Create New → Public Git repository** | Yes |
+| Sign in with GitHub | OAuth App under **Integrations → GitHub sign-in** | Yes |
+| Import private repositories or deploy on push | GitHub App under **Integrations** | Requires public HTTPS |
 
-## GitHub App: private repositories and deploy on push
+## GitHub sign-in
 
-Once connected, the **Git Repository** section of a project lists the repositories the app can access. Pick one, choose a branch and tick **Deploy on push**: Slipway deploys it at once and again after every push to that branch. Without the app, public repositories still deploy by URL.
+1. Copy the callback URL shown under **GitHub sign-in**. It is `http://localhost/dex/callback` for the local Docker and k3d setups, or `https://dex.<domain>/callback` on an HTTPS server.
+2. [Register an OAuth App](https://github.com/settings/developers) with that exact authorization callback URL. Enter the client ID and client secret in Slipway. Set an organization to restrict access to its members.
+3. Save and wait for Dex to restart. In a private browser window open Slipway, choose **Continue with GitHub** and complete the GitHub sign-in flow. New accounts join as members. Grant project access under **Members → Project access**.
 
-The app gets one permission, `contents: read`, and subscribes to the `push` event. Slipway stores its credentials in its database and exchanges them for short-lived installation tokens when it clones or lists repositories. Each webhook request is verified with the shared secret (HMAC-SHA256).
+### Missing button or incorrect redirect
 
-### Requirement: a public https address
+Run `curl -fsS http://localhost:8080/auth/status` against the active instance. If `githubLogin` is false, check the connector under **Integrations**. If GitHub reports a callback mismatch, compare its registered URL with the Dex callback above. The dashboard's `/auth/callback` is for the return trip from Dex to Slipway.
 
-GitHub must reach `https://api.<your-domain>` for the setup callback and for push events. `http://localhost` is rejected. The integration therefore works on a server installed with `--domain` and `--email`, and not with the Docker image on a laptop. The GitHub page says so when the server's public address is not https.
+The k3d cluster and all-in-one container store separate accounts and connectors even when they use the same ports. Reuse the `slipway-data` volume when replacing the container. When moving to another cluster, configure the connector there and check the organization restriction.
 
-### One-click setup
+## Private repositories and deployment on push
 
-1. Sign in as an administrator and open **GitHub** in the sidebar.
-2. Type an app name (unique on GitHub) and click **Create GitHub App**. Slipway opens GitHub with a prefilled manifest: name, permissions, webhook URL and callback.
-3. Confirm on GitHub, install the app on your account or organization, and select the repositories it may read.
-4. Back in Slipway, the GitHub page lists the installations and their repositories. Open a project, go to **Git Repository**, and link one.
+Install Slipway with `--domain` and `--email` on a server where GitHub can reach `https://api.<domain>`.
 
-### Manual setup with installer flags
+1. In **Integrations**, enter a unique app name and choose **Create GitHub App**. Confirm the prefilled manifest on GitHub.
+2. Install the app on your account or organization. Select only the repositories Slipway should read.
+3. Return to Slipway. Choose **Create New → Project** to import a repository, or open an existing project's **Settings → Source** to link it.
+4. Choose a branch and enable **Deploy on push** to redeploy when that branch changes. Check **Deployments** after pushing a commit.
 
-Create the app yourself at <https://github.com/settings/apps/new>:
+The app requests read access to repository contents and subscribes to push events. Slipway uses short-lived installation tokens to list and clone repositories and checks each webhook signature with the shared secret.
 
-- Webhook URL `https://api.<domain>/webhooks/github`, active, with a secret you generate.
-- Permissions: Repository, Contents, read-only. Events: Push.
+### Manual setup
 
-Then pass the values to the installer:
+[Register a GitHub App](https://github.com/settings/apps/new) with read-only Contents permission and the Push event. Set the active webhook URL to `https://api.<domain>/webhooks/github`. Generate a webhook secret, set `GITHUB_WEBHOOK_SECRET` to that value in your shell and download the app's private key.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/cuixiaojun001/slipway/main/install/install.sh | sudo bash -s -- \
   --domain apps.example.com --email you@example.com \
   --github-app-id 123456 --github-app-key /path/to/app.pem \
-  --github-app-slug slipway-yourname --github-webhook-secret <secret>
+  --github-app-slug slipway-yourname --github-webhook-secret "$GITHUB_WEBHOOK_SECRET"
 ```
 
-The flags store the credentials in the `slipway-github` Secret. An app created through the dashboard takes precedence over them.
-
-## GitHub sign-in
-
-This is a Dex connector for logging in. It does not need the GitHub App, and the GitHub App does not need it.
-
-1. Create an OAuth App at <https://github.com/settings/developers>. Set its authorization callback URL to the one shown on the **Team** page (`https://dex.<domain>/callback` on a server).
-2. On the **Team** page, under **GitHub sign-in**, paste the Client ID and Client Secret. Optionally name an organization to limit sign-in to its members.
-3. Save. Dex restarts within seconds and the login page shows **Continue with GitHub**.
-
-People signing in with GitHub for the first time join as members. Administrators can remove the connector from the same page.
+The installer stores these credentials in the `slipway-github` Secret. An app configured in the dashboard takes precedence. Install the app on the desired repositories, then link them in Slipway.

@@ -1,41 +1,49 @@
 # Contributing to Slipway
 
-Thanks for helping out. Slipway is a self-hosted platform that turns a folder of AI-written code into a running app with a URL; it is a Go server with an embedded web dashboard, a CLI, and a KubeVela addon. Read [README.md](README.md) for the product and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (Chinese, illustrated) for how a deploy works before changing anything.
+Slipway runs applications on a self-hosted k3s cluster. Start with the [README](README.md) and the [illustrated deployment flow](docs/ARCHITECTURE.md).
 
 ## Local development
 
-You need Docker Desktop (running), [k3d](https://k3d.io), `kubectl`, the [vela](https://kubevela.io) CLI, Go (see `go.mod`) and Node.js 22 for the dashboard.
+Use Go (see `go.mod`) and Node.js 22. The tests and dashboard build run without a cluster. For a full development environment, start Docker and install [k3d](https://k3d.io), `kubectl` and the [vela](https://kubevela.io) CLI.
 
 ```bash
-DOCKER_MIRROR=https://docker.1ms.run make dev-up   # same as DOCKER_MIRROR=... hack/dev/up.sh
+make dev-up
 ```
 
-That creates a k3d cluster, installs KubeVela and the Slipway addon, builds the server image from your working tree and waits for everything to be ready. It is safe to re-run; re-running it after changing Go code is how you redeploy the server. `DOCKER_MIRROR` points BuildKit at a Docker Hub mirror for base images; skip it if Docker Hub is fast for you.
+This builds the server and CLI, starts or updates a k3d cluster and installs the addon. Rerun it after server changes. Set `DOCKER_MIRROR` if BuildKit needs a Docker Hub mirror. The development cluster and the all-in-one container both bind ports 80 and 8080. To test only the CLI against an existing instance, use `make cli` and skip `make dev-up`.
 
-Then:
-
-1. Open <http://localhost:8080> and create the first administrator account.
-2. Sign the CLI in with a device code: `./bin/slipway login http://localhost:8080` prints a code and a URL; approve it in the dashboard.
-   Scripts and CI can use a token instead: `./bin/slipway login http://localhost:8080 --token devtoken` (`devtoken` is the dev static token; create personal tokens on the dashboard's Tokens page).
-3. Deploy an example: `cd examples/next-app && ../../bin/slipway deploy`, then open <http://next-app.127.0.0.1.nip.io>.
-
-Apps answer at `http://<project>.<BASE_DOMAIN>`; set `BASE_DOMAIN=<LAN-IP>.nip.io` when running `make dev-up` to reach them from a phone on the same network. The dashboard also answers at <http://slipway.localhost> in Chrome. Useful while iterating:
+Open <http://localhost:8080> and complete first-time setup if prompted. Run these commands from the repository root. Approve the device code in the dashboard. The temporary config keeps your usual CLI login intact.
 
 ```bash
-kubectl -n slipway logs deploy/slipway-server -f      # server log: why a deploy failed
-kubectl -n prj-1 get application,deploy,svc,ingress    # what a project looks like in the cluster
-cd web && npm run dev                                  # Vite dev server on :5173 proxying the API
+export SLIPWAY_CONFIG="$(mktemp -d)/config.json"
+./bin/slipway login http://localhost:8080
+./bin/slipway deploy ./examples/static-site --workspace personal
+./bin/slipway status --workspace personal
+```
+
+Open the URL printed by the CLI. The default app domain is `127.0.0.1.nip.io` for k3d and `localhost` for Docker. The k3d setup uses public development credentials. Keep it on a trusted machine.
+
+```bash
+kubectl -n slipway logs deploy/slipway-server -f      # server logs
+kubectl -n prj-1 get application,deploy,svc,ingress    # substitute the project namespace
+npm --prefix web run dev                              # Vite on port 5173 with API proxying
 ```
 
 ## Tests and checks
 
 ```bash
 go test ./...                 # Go unit tests (CI runs them with -race)
-cd web && npm run build       # type-checks the dashboard (tsc --noEmit) and writes web/dist
+make web                      # install dependencies, type-check and build the dashboard
 make check                    # gofmt check + go vet + go test -race + dashboard build
 ```
 
 The dashboard's build output is embedded into the server binary, so run `npm run build` in `web/` after changing the dashboard and before building the server. Only `web/dist/.gitkeep` is tracked; never commit the build output.
+
+For dashboard copy, use `tr()` and add Simplified Chinese translations to the matching module in `web/src/locales/`. Dex renders its own templates in `addon/resources/06-dex-ui.yaml`. Check both languages and light, dark and system modes across the sign-in redirect.
+
+For runtime changes, test saving, discarding and applying an edit to a sample project. Verify that a redeploy uses the current image and a rollback leaves pending edits intact. For CLI changes, run `go test ./cmd/cli` and check both directory and repository name selection.
+
+Run `bash hack/test/all-in-one.sh <local-image>` with a trusted all-in-one image to test first setup, Dex sign-in and sign-in after restart. The script starts a privileged disposable container on a random loopback port and removes it on exit. The cluster needs access to its dependency images.
 
 ## Repository map
 
@@ -43,7 +51,7 @@ The dashboard's build output is embedded into the server binary, so run `npm run
 |---|---|
 | `cmd/server/` | Server entry point: reads environment variables and wires the store, deployer, provisioner and identity provider. |
 | `cmd/cli/` | The `slipway` CLI: `login`, `deploy`, `status`, `logs`, `db`, `env`, `rollback`, `delete`, `mcp`, `version`. |
-| `internal/api/` | HTTP API: authentication, projects, deployments, SSE build logs, env, rollback, deletion, GitHub integration. |
+| `internal/api/` | HTTP API for authentication, deployments, project access, runtime settings, logs and GitHub integration. |
 | `internal/auth/` | Sign-in through OpenID Connect (Dex), browser sessions and personal tokens. |
 | `internal/dex/` | Edits the Dex ConfigMap: accounts created in the dashboard and the GitHub sign-in connector. |
 | `internal/detect/` | Framework detection from the source tree. |
@@ -72,7 +80,7 @@ The dashboard's build output is embedded into the server binary, so run `npm run
 
 - Go code is `gofmt`'d and passes `go vet`. New behaviour comes with a test next to the code; tests are table-driven where that reads well. Wrap errors with context (`fmt.Errorf("apply application: %w", err)`) and log with `log/slog`.
 - Keep `internal/api` free of direct Kubernetes calls: the deployer, provisioner and `dexUsers` interfaces keep its tests runnable without a cluster.
-- The dashboard is TypeScript with `strict: true`; `npm run build` is the type check. Keep server calls in `web/src/api.ts`.
+- The dashboard is TypeScript with `strict: true`; `npm run build` is the type check. Use the request helper in `web/src/api.ts`. Runtime and log requests live in `runtime.ts` and `logs.ts`.
 - Code comments are in English. User documentation has an English and a Chinese README.
 - `web/dist/.gitkeep` must stay tracked: the Go embed needs at least one file in `web/dist`.
 
@@ -83,7 +91,7 @@ Open an issue with the **Bug report** template. The more of this you include, th
 - `slipway version` and `slipway status` output, plus the server OS (Ubuntu 22.04/24.04 via the installer, macOS with k3d, ...) and your local OS.
 - The framework of the app (or "has its own Dockerfile") and whether one of the `examples/` projects shows the same problem.
 - The steps, what you expected and what happened.
-- The build log (`slipway logs <deployment-id>` or the project's Logs page in the dashboard) and, for deploy failures, `kubectl -n slipway logs deploy/slipway-server`.
+- The build log (`slipway logs <deployment-id>` or **Logs → Build log** in the project) and, for deploy failures, `kubectl -n slipway logs deploy/slipway-server`.
 
 Remove tokens, passwords and private repository URLs before posting.
 

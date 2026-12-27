@@ -12,26 +12,25 @@ One small project per framework, for trying Slipway or checking that a change st
 
 ## Deploy one
 
-With Slipway running (see the README, or CONTRIBUTING.md for the dev cluster) and the CLI signed in (`slipway login <server-url>`; `./bin/slipway` after `make dev-up`):
+Start Slipway using the [Docker quick start](../README.md) or the [development setup](../CONTRIBUTING.md). From the repository root, build the current CLI and approve its login code in the browser.
 
 ```bash
-cd examples/next-app
-slipway deploy                                    # uploads the folder, builds it in the cluster, prints the URL
-open http://next-app.127.0.0.1.nip.io             # on a server: http://next-app.<your-domain>
+make cli
+./bin/slipway login http://localhost:8080
+./bin/slipway deploy ./examples/next-app --workspace personal
+./bin/slipway status --workspace personal
 ```
 
-From the repository root, pass the name explicitly: `slipway deploy` otherwise names the project after the current directory.
+Open the URL printed by the CLI. The project name defaults to `next-app`. Use `--name` to override it. If you use the v0.1.0 release, omit `--workspace` and set the name explicitly with `slipway deploy ./examples/next-app --name next-app`.
+
+## Try a database
 
 ```bash
-slipway deploy examples/vite-app --name vite-app
+./bin/slipway deploy ./examples/fastapi-app --workspace personal
+./bin/slipway db create fastapi-app
+./bin/slipway deploy ./examples/fastapi-app
+curl http://fastapi-app.127.0.0.1.nip.io/api/db  # k3d
+# For the all-in-one container use http://fastapi-app.localhost/api/db
 ```
 
-To try a database:
-
-```bash
-cd examples/fastapi-app
-slipway deploy && slipway db create && slipway deploy   # DATABASE_URL is injected on the next deploy
-curl http://fastapi-app.127.0.0.1.nip.io/api/db         # {"database": "PostgreSQL 16.x ..."}
-```
-
-`slipway status` lists the deployed projects and `slipway delete <name>` removes one together with its database.
+The second deploy injects `DATABASE_URL`. The endpoint returns the Postgres version. To remove an example and its database, run `./bin/slipway delete <name>`.

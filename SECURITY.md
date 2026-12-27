@@ -29,14 +29,23 @@ Treat all of the following as secrets. Anyone who obtains one of them can deploy
 | Secret | Where it lives | What it grants |
 |---|---|---|
 | Static token (`SLIPWAY_TOKEN`, set by the installer's `--automation-token`) | `slipway-secrets` Secret in the `slipway` namespace, or the server environment | Administrator access to the API without signing in. |
-| Personal tokens (`slw_...`) | Only a hash in `slipway.db`; shown once when created on the dashboard's Tokens page or issued by `slipway login` | The permissions of the account that created them. |
+| Personal tokens (`slw_...`) | The server stores a hash in `slipway.db`. The CLI stores the token in `slipway/config.json` under the user configuration directory or at `$SLIPWAY_CONFIG`. | The permissions of the account that created them. |
 | Browser session cookie | A hash in `slipway.db` | The signed-in account. |
 | Dex configuration | ConfigMap `slipway-dex` in the `slipway` namespace | Contains bcrypt password hashes of every account, the OAuth client secret and the GitHub connector's client secret. Note that ConfigMaps are readable by anyone allowed to read ConfigMaps in that namespace. |
 | OIDC client secret, Postgres admin password | `slipway-secrets` Secret | Ability to act as the server against Dex or as the database administrator. |
 | GitHub App private key and webhook secret | `SLIPWAY_GITHUB_PRIVATE_KEY` / `SLIPWAY_GITHUB_WEBHOOK_SECRET`, or the `settings` table of `slipway.db` after the one-click setup | Access to every repository the GitHub App is installed on. |
-| Project environment variables and database credentials | Literal values in `slipway.db`; Kubernetes Secrets `prj-<id>-env` and `prj-<id>-db` | Whatever the project's variables contain, for example API keys. |
+| Project variables and database credentials | SQLite stores literal values in `env_bindings` and originals of pending edits in `env_changes`. Kubernetes Secrets `prj-<id>-env` and `prj-<id>-db` supply credentials at runtime. | Access to resources used by the application. |
+| Mounted Secret files | Versioned Kubernetes Secrets (`sw-secret-*`) in the project namespace. The runtime API returns references and key names only. | Access to the credentials in the mounted files. |
 
-If one of these leaks: revoke personal tokens on the dashboard's Tokens page; rotate the static token by changing `SLIPWAY_TOKEN` in the `slipway-secrets` Secret and restarting `deploy/slipway-server`; rotate the Dex OAuth client secret the same way (`SLIPWAY_OIDC_CLIENT_SECRET`; the server re-applies the Dex configuration when it starts); change the Postgres password inside Postgres as well as in the Secret; regenerate a GitHub App's credentials from its settings page. Before sharing logs, check them for secrets: the server redacts GitHub installation tokens from `git clone` output, but nothing redacts the values of your own environment variables.
+Configuration file contents are visible in the runtime configuration and manifest. SQLite stores both draft and applied configurations in `project_runtime`. Use mounted Secrets for sensitive files. Protect database backups and the Docker data volume.
+
+Grant **Members → Project access** only to trusted collaborators. Anyone who can deploy code can use it to read the project's environment and mounted files. The workspace selector groups projects and does not grant access.
+
+### If a credential leaks
+
+- Revoke personal tokens under **Personal tokens** in the account menu. For the automation token, change `SLIPWAY_TOKEN` in `slipway-secrets` and restart `deploy/slipway-server`.
+- Rotate `SLIPWAY_OIDC_CLIENT_SECRET` in the same Secret and restart the server to refresh Dex. Change the Postgres password in Postgres and in the Secret. Regenerate GitHub credentials in the corresponding app's settings.
+- Rotate exposed application credentials at their source. Update the variables or mounted Secrets and redeploy. Review logs before sharing them. The server redacts GitHub installation tokens in clone output, but an application can print arbitrary values.
 
 ## Supported versions
 
