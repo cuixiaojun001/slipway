@@ -49,4 +49,4 @@ Grant **Members → Project access** only to trusted collaborators. Anyone who c
 
 ## Supported versions
 
-Security fixes are made on the default branch (`main`) and ship with the next server image build. There are no maintenance branches or backports, so keep your installation on the latest `main` by re-running the installer. `v*` tags only publish CLI binaries and do not mark separately patched releases.
+Security fixes are made on the default branch (`main`) and ship with the next server image build. There are no maintenance branches or backports. Starting with v0.1.1, release tags identify CLI binaries and matching server and all-in-one images. If you pin a version, update it explicitly to receive later fixes.

@@ -130,7 +130,7 @@ examples/           one sample project per framework
 3. Creates namespace `slipway`, the Secret `slipway-secrets` (Postgres password, OIDC client secret, optional automation token) and the ConfigMap `slipway-config` (base domain, registry, BuildKit address, Dex URLs).
 4. With `--email`: enables cert-manager, creates a Let's Encrypt `ClusterIssuer`, and adds TLS for `api.<domain>`, `slipway.<domain>` and `dex.<domain>` to the API Ingress.
 5. Creates the Ingress that sends `api.<base-domain>` and `slipway.<base-domain>` to `slipway-server:8080`.
-6. Enables the addon, selects the server image and waits for rollouts. The addon's `apply-once` policy protects the Dex ConfigMap data on upgrades. `EnsureConfig` reconciles issuer and client settings while preserving accounts and connectors.
+6. Enables the addon, selects the server image and waits for rollouts. On a server it checks the login API and verifies the Dex issuer through the ingress before reporting success. The addon's `apply-once` policy protects the Dex ConfigMap data on upgrades. `EnsureConfig` reconciles issuer and client settings while preserving accounts and connectors.
 7. Tries to download the latest CLI release when `slipway` is missing, unless `--skip-cli` is set.
 
 For local Docker installs, the supervisor checks the dashboard and Dex discovery endpoint before reporting readiness. The named volume holds the k3s state across restarts.
@@ -139,6 +139,6 @@ For local Docker installs, the supervisor checks the dashboard and Dex discovery
 
 - `make check` runs formatting checks, vet, Go race tests and the TypeScript and Vite build.
 - [Installer CI](../.github/workflows/installer.yml) runs twice on Ubuntu. It checks that an account and test connector survive the second install, verifies Dex discovery, then exercises Next.js and FastAPI deployments, environment variables, Postgres, rollback and deletion through the CLI.
-- `bash hack/test/all-in-one.sh <local-image>` checks setup and sign-in across a container restart. Use a trusted image. The test requires privileged Docker access.
+- `bash hack/test/all-in-one.sh <local-image>` checks setup, Dex sign-in, CLI device login and deployment to a personal workspace. It verifies the Hello World response before and after a restart. Use a trusted image. The test requires privileged Docker access.
 
 Real certificate issuance and delivery of GitHub webhooks need a public host. The installer test uses a simulated connector and does not sign in to GitHub.

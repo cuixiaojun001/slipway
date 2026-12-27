@@ -21,7 +21,7 @@ make cli
 ./bin/slipway status --workspace personal
 ```
 
-Open the URL printed by the CLI. The project name defaults to `next-app`. Use `--name` to override it. If you use the v0.1.0 release, omit `--workspace` and set the name explicitly with `slipway deploy ./examples/next-app --name next-app`.
+Open the URL printed by the CLI. The project name defaults to `next-app`. Use `--name` to override it. With the [released CLI](https://github.com/cuixiaojun001/slipway/releases/latest) v0.1.1 or later on your PATH, skip `make cli` and use `slipway` in place of `./bin/slipway`.
 
 ## Try a database
 

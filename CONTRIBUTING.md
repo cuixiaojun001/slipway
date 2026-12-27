@@ -43,7 +43,7 @@ For dashboard copy, use `tr()` and add Simplified Chinese translations to the ma
 
 For runtime changes, test saving, discarding and applying an edit to a sample project. Verify that a redeploy uses the current image and a rollback leaves pending edits intact. For CLI changes, run `go test ./cmd/cli` and check both directory and repository name selection.
 
-Run `bash hack/test/all-in-one.sh <local-image>` with a trusted all-in-one image to test first setup, Dex sign-in and sign-in after restart. The script starts a privileged disposable container on a random loopback port and removes it on exit. The cluster needs access to its dependency images.
+Run `bash hack/test/all-in-one.sh <local-image>` with a trusted all-in-one image to test first setup, Dex sign-in, CLI device login and a Hello World deployment across a restart. Set `SLIPWAY_CLI` to test a specific binary. By default the script builds a temporary CLI from source. The script starts a privileged disposable container on a random loopback port and removes it on exit. The cluster needs access to its dependency images.
 
 ## Repository map
 

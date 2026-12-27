@@ -77,7 +77,7 @@ func text(s string) *mcp.CallToolResult {
 }
 
 func runMCPServer(ctx context.Context, c *client) error {
-	server := mcp.NewServer(&mcp.Implementation{Name: "slipway", Version: "0.1.0"}, nil)
+	server := mcp.NewServer(&mcp.Implementation{Name: "slipway", Version: version}, nil)
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "list_projects",

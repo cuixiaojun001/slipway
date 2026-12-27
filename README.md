@@ -25,7 +25,7 @@ The first start needs internet access to download images. You can run locally wi
 
 Select a workspace at the top left, then choose **Create New → Upload ZIP**. For English or Simplified Chinese and light, dark or system mode, open the bottom-left account menu and choose **Personal settings → Language and appearance**.
 
-To deploy a static site from a terminal, install the [CLI](https://github.com/cuixiaojun001/slipway/releases/latest) on your PATH. Approve the login code in the browser.
+Install the [CLI](https://github.com/cuixiaojun001/slipway/releases/latest) on your PATH. Run `slipway version` and check for v0.1.1 or later. Approve the device code in the browser, then deploy a static site.
 
 ```bash
 slipway login http://localhost:8080
@@ -65,14 +65,14 @@ slipway status
 
 Use `slipway logs <deployment-id>` for the build log and `slipway rollback` to restore the previous successful image.
 
-### Workspace support on main
+### Choose a workspace
 
-CLI v0.1.0 predates workspace selection. For the commands below, run `make cli` at the root of this repository and use `./bin/slipway`. It reads the same saved login.
+CLI v0.1.0 requires `login <url> --token <token>`. Upgrade for browser sign-in and workspace selection. The installer leaves an existing CLI in place, so replace the old binary or build `./bin/slipway` with `make cli`.
 
 ```bash
-./bin/slipway deploy ./examples/static-site --workspace personal
-./bin/slipway deploy --repo https://github.com/you/your-app --workspace team
-./bin/slipway status --workspace team
+slipway deploy ./my-app --workspace personal
+slipway deploy --repo https://github.com/you/your-app --workspace team
+slipway status --workspace team
 ```
 
 The CLI derives the project name from the supplied directory or repository. Override it with `--name`. Names are unique across the server. An explicit workspace mismatch stops the upload.
@@ -103,11 +103,13 @@ One k3s cluster runs the Go server, dashboard and application workloads. BuildKi
 claude mcp add slipway -- slipway mcp
 ```
 
-Sign in with the CLI first. `slipway mcp` exposes `list_projects`, `deploy`, `project_status`, `deployment_logs`, `database_create`, `env_set` and `rollback`. On `main`, the `deploy` tool accepts `workspace` set to `personal` or `team`.
+Sign in with the CLI first. `slipway mcp` exposes `list_projects`, `deploy`, `project_status`, `deployment_logs`, `database_create`, `env_set` and `rollback`. The `deploy` tool accepts `workspace` set to `personal` or `team`.
 
 ## Status
 
-Early preview for a single self-hosted server. Pushes to `main` trigger container builds. CLI releases are published on `v*` tags. The [installer workflow](.github/workflows/installer.yml) covers repeat installation and CLI deployments. Live certificate issuance and GitHub webhooks need separate checks on a public host.
+Early preview for a single self-hosted server. [Releases](https://github.com/cuixiaojun001/slipway/releases) from v0.1.1 include the CLI, checksums and matching Docker tags. Pin `ghcr.io/cuixiaojun001/slipway/all-in-one:v0.1.1` for Docker or pass `--image ghcr.io/cuixiaojun001/slipway/server:v0.1.1` to the installer. The rolling tags `all-in-one:latest` and `server:dev` follow builds from `main`.
+
+The [installer workflow](.github/workflows/installer.yml) covers repeat installation and CLI deployments. Live certificate issuance and GitHub webhooks need separate checks on a public host.
 
 ## Contributing
 

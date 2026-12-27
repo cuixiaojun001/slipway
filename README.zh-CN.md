@@ -25,7 +25,7 @@ docker run -d --name slipway --hostname slipway --privileged \
 
 在左上角选择工作空间，点击 **新建 → 上传 ZIP**。点击左下角头像，进入 **个人设置 → 语言与外观**，可切换简体中文或英文，主题支持浅色、深色和跟随系统。
 
-也可以下载 [CLI](https://github.com/cuixiaojun001/slipway/releases/latest)，将 `slipway` 放入 PATH 目录，在终端部署一个静态页面。登录时按提示在浏览器确认设备码。
+也可以下载 [CLI](https://github.com/cuixiaojun001/slipway/releases/latest)，将 `slipway` 放入 PATH 目录。运行 `slipway version` 确认版本为 v0.1.1 或更高，按提示在浏览器确认设备码后部署静态页面。
 
 ```bash
 slipway login http://localhost:8080
@@ -65,14 +65,14 @@ slipway status
 
 用 `slipway logs <部署编号>` 查看构建日志，`slipway rollback` 可恢复上一次成功部署的镜像。
 
-### main 分支的工作空间功能
+### 选择工作空间
 
-CLI v0.1.0 尚不支持选择工作空间。在本仓库根目录执行 `make cli` 后，使用 `./bin/slipway` 运行以下命令。它会读取已保存的登录信息。
+CLI v0.1.0 登录时必须传入 `--token`。升级后即可使用浏览器授权和工作空间选择。安装脚本会保留已有的 CLI，请替换旧二进制文件，或在仓库根目录运行 `make cli` 编译 `./bin/slipway`。
 
 ```bash
-./bin/slipway deploy ./examples/static-site --workspace personal
-./bin/slipway deploy --repo https://github.com/you/your-app --workspace team
-./bin/slipway status --workspace team
+slipway deploy ./my-app --workspace personal
+slipway deploy --repo https://github.com/you/your-app --workspace team
+slipway status --workspace team
 ```
 
 项目名默认取自传入的目录名或仓库名，也可以用 `--name` 指定。项目名在整台服务器上唯一。如果同名项目已存在且与指定的空间不符，CLI 会在上传前停止。
@@ -103,11 +103,13 @@ CLI v0.1.0 尚不支持选择工作空间。在本仓库根目录执行 `make cl
 claude mcp add slipway -- slipway mcp
 ```
 
-先用 CLI 登录。`slipway mcp` 提供 `list_projects`、`deploy`、`project_status`、`deployment_logs`、`database_create`、`env_set` 和 `rollback` 工具。`main` 分支的 `deploy` 工具可指定 `workspace` 为 `personal` 或 `team`。
+先用 CLI 登录。`slipway mcp` 提供 `list_projects`、`deploy`、`project_status`、`deployment_logs`、`database_create`、`env_set` 和 `rollback` 工具。`deploy` 工具可指定 `workspace` 为 `personal` 或 `team`。
 
 ## 当前状态
 
-目前为单机自托管预览版。推送到 `main` 会触发容器镜像构建，`v*` 标签触发 CLI 发布。[安装测试](.github/workflows/installer.yml) 覆盖重复安装和命令行部署。真实证书签发和 GitHub 推送回调需要在公网环境单独验证。
+目前为单机自托管预览版。从 v0.1.1 开始，每个[发布版本](https://github.com/cuixiaojun001/slipway/releases)均提供 CLI、校验和与同版本的 Docker 镜像标签。要固定镜像版本，Docker 使用 `ghcr.io/cuixiaojun001/slipway/all-in-one:v0.1.1`，安装脚本传入 `--image ghcr.io/cuixiaojun001/slipway/server:v0.1.1`。`all-in-one:latest` 和 `server:dev` 随 `main` 构建更新。
+
+[安装测试](.github/workflows/installer.yml) 覆盖重复安装和命令行部署。真实证书签发和 GitHub 推送回调需要在公网环境单独验证。
 
 ## 参与贡献
 
