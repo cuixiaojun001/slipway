@@ -15,12 +15,12 @@ import (
 func TestPrintProjectsAlignsColumns(t *testing.T) {
 	var out bytes.Buffer
 	printProjects(&out, []project{
-		{Name: "my-app", Status: "running", URL: "http://my-app.example.com"},
+		{Name: "my-app", Status: "running", URL: "http://my-app.example.com", Personal: true},
 		{Name: "blog", Status: "failed", URL: "http://blog.example.com"},
 	})
-	want := "NAME    STATUS   URL\n" +
-		"my-app  running  http://my-app.example.com\n" +
-		"blog    failed   http://blog.example.com\n"
+	want := "NAME    STATUS   URL                        WORKSPACE\n" +
+		"my-app  running  http://my-app.example.com  personal\n" +
+		"blog    failed   http://blog.example.com    team\n"
 	if got := out.String(); got != want {
 		t.Errorf("got:\n%s\nwant:\n%s", got, want)
 	}

@@ -10,8 +10,10 @@ import (
 	"io/fs"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
+	"path"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -33,9 +35,11 @@ var deployCmd = &cobra.Command{
 	Use:   "deploy [dir]",
 	Short: "Build your project and put it online",
 	Long: `Build your project and put it online.
-The project folder (default: the current folder) is uploaded, built on the server and
-started at a web address. Use --repo to deploy a public Git repository instead.`,
-	Example: "  slipway deploy\n  slipway deploy ./my-app\n  slipway deploy --repo https://github.com/you/your-app",
+The project name comes from the source folder or Git repository unless you pass --name.
+New projects prompt for a workspace in a terminal. Without a prompt, accounts default
+to personal and automation tokens use team. Existing projects keep their workspace.
+Use --workspace personal or --workspace team to select the destination explicitly.`,
+	Example: "  slipway deploy\n  slipway deploy ./my-app --workspace personal\n  slipway deploy --repo https://github.com/you/your-app --workspace team",
 	Aliases: []string{"up"},
 	Args:    cobra.MaximumNArgs(1),
 	RunE:    runDeploy,
@@ -43,7 +47,7 @@ started at a web address. Use --repo to deploy a public Git repository instead.`
 
 func init() {
 	deployCmd.Flags().StringVar(&repoFlag, "repo", "", "public Git repository to deploy instead of a local directory")
-	deployCmd.Flags().StringVar(&nameFlag, "name", "", "project name (defaults to the directory name)")
+	deployCmd.Flags().StringVar(&nameFlag, "name", "", "override the source folder or repository name")
 }
 
 // interruptContext returns a context that Ctrl-C cancels, so a deploy can stop waiting
@@ -53,68 +57,108 @@ func interruptContext() (context.Context, context.CancelFunc) {
 }
 
 func runDeploy(cmd *cobra.Command, args []string) error {
+	workspace, err := workspaceOption(cmd)
+	if err != nil {
+		return err
+	}
+	src := deployInput{Name: nameFlag, Repo: repoFlag, Workspace: workspace}
+	if len(args) == 1 {
+		src.Path = args[0]
+	} else if src.Repo == "" {
+		src.Path = "."
+	}
+	if err := src.resolve(); err != nil {
+		return err
+	}
 	cfg, err := loadConfig()
 	if err != nil {
 		return err
 	}
 	c := newClient(cfg)
-	ctx, stop := interruptContext()
-	defer stop()
 	out := cmd.OutOrStdout()
-
-	dir := "."
-	if len(args) == 1 {
-		dir = args[0]
-	} else if wd, err := os.Getwd(); err == nil {
-		dir = wd
-	}
-	name := nameFlag
-	if name == "" {
-		if wd, err := os.Getwd(); err == nil {
-			name = sanitizeName(wd)
-		} else {
-			name = sanitizeName(dir)
-		}
-	}
-	if err := naming.ValidateProjectName(name); err != nil {
-		return err
-	}
-	p, err := c.ensureProject(name)
+	p, err := c.ensureProject(cmd.Context(), src.Name, workspace, interactiveInput(cmd), out)
 	if err != nil {
 		return err
 	}
-
+	ctx, stop := interruptContext()
+	defer stop()
 	disp := newDeployDisplay(out, 0)
-	var d deployment
-	if repoFlag != "" {
-		disp.announce(fmt.Sprintf("Fetching %s…", repoFlag))
-		if err := c.json(http.MethodPost, "/projects/"+name+"/deploy", map[string]string{"gitUrl": repoFlag}, &d); err != nil {
-			return err
-		}
+	if src.Repo != "" {
+		disp.announce(fmt.Sprintf("Fetching %s…", src.Repo))
 	} else {
-		disp.announce(fmt.Sprintf("Uploading %s…", name))
-		archive, err := packTarGZ(dir)
-		if err != nil {
-			return err
+		disp.announce(fmt.Sprintf("Uploading %s…", src.Name))
+	}
+	d, err := src.start(ctx, c)
+	if err != nil {
+		if ctx.Err() != nil {
+			fmt.Fprintln(out, "\nStopped before the upload finished. Run `slipway status` to see whether a deployment was started.")
+			return errInterrupted
 		}
-		defer os.Remove(archive)
-		f, err := os.Open(archive)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		if d, err = uploadSource(ctx, c, name, f); err != nil {
-			if ctx.Err() != nil {
-				fmt.Fprintf(out, "\nStopped before the upload finished. Run `slipway status` to see whether a deployment was started.\n")
-				return errInterrupted
-			}
-			return err
-		}
+		return err
 	}
 
 	// The deployment id only exists once the server has accepted the source.
 	disp.id = d.ID
 	return followDeployment(ctx, c, p, d, disp)
+}
+
+// Resolve the source and its default name together before creating any project.
+func (src *deployInput) resolve() error {
+	if src.Repo != "" {
+		if src.Path != "" {
+			return fmt.Errorf("choose either a local directory or a Git repository")
+		}
+		u, err := url.Parse(src.Repo)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || strings.Trim(u.Path, "/") == "" {
+			return fmt.Errorf("provide an HTTP or HTTPS Git repository URL")
+		}
+		if src.Name == "" {
+			src.Name = sanitizeName(strings.TrimSuffix(path.Base(u.Path), ".git"))
+		}
+	} else {
+		if src.Path == "" {
+			return fmt.Errorf("provide a project directory or a Git repository")
+		}
+		dir, err := filepath.Abs(src.Path)
+		if err != nil {
+			return fmt.Errorf("resolve project directory: %w", err)
+		}
+		info, err := os.Stat(dir)
+		if err != nil {
+			return fmt.Errorf("check project directory: %w", err)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("%q is not a directory", src.Path)
+		}
+		if src.Name == "" {
+			src.Name = sanitizeName(dir)
+		}
+		// WalkDir skips a symlink at the root. Keep its user-facing name above.
+		src.Path, err = filepath.EvalSymlinks(dir)
+		if err != nil {
+			return fmt.Errorf("resolve project directory: %w", err)
+		}
+	}
+	return naming.ValidateProjectName(src.Name)
+}
+
+func (src deployInput) start(ctx context.Context, c *client) (deployment, error) {
+	var d deployment
+	if src.Repo != "" {
+		err := c.jsonWithContext(ctx, http.MethodPost, "/projects/"+src.Name+"/deploy", map[string]string{"gitUrl": src.Repo}, &d)
+		return d, err
+	}
+	archive, err := packTarGZ(src.Path)
+	if err != nil {
+		return d, err
+	}
+	defer os.Remove(archive)
+	f, err := os.Open(archive)
+	if err != nil {
+		return d, err
+	}
+	defer f.Close()
+	return uploadSource(ctx, c, src.Name, f)
 }
 
 // uploadSource streams a tar.gz to the server as the multipart "source" field.

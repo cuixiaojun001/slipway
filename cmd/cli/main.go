@@ -30,6 +30,7 @@ type project struct {
 	Status      string `json:"status"`
 	TLS         bool   `json:"tls"`
 	HasDatabase bool   `json:"hasDatabase"`
+	Personal    bool   `json:"personal"`
 }
 
 type deployment struct {
@@ -202,23 +203,6 @@ func (c *client) jsonWithContext(ctx context.Context, method, path string, in, o
 	return nil
 }
 
-func (c *client) ensureProject(name string) (*project, error) {
-	var p project
-	err := c.json(http.MethodGet, "/projects/"+name, nil, &p)
-	if err == nil {
-		return &p, nil
-	}
-	var ae *apiError
-	if errors.As(err, &ae) && ae.NotFound() {
-		if err := c.json(http.MethodPost, "/projects", map[string]string{"name": name}, &p); err != nil {
-			return nil, err
-		}
-		fmt.Printf("Created project %s.\n", name)
-		return &p, nil
-	}
-	return nil, err
-}
-
 // projectName resolves the project an argument refers to, defaulting to the current directory.
 func projectName(args []string) string {
 	if len(args) == 1 {
@@ -327,10 +311,14 @@ var statusCmd = &cobra.Command{
 	Use:   "status [project]",
 	Short: "Show your projects and whether they are online",
 	Long: `Show your projects and whether they are online.
-Each project is listed with its latest deployment status and web address. Pass a project name to show only that one.`,
-	Example: "  slipway status\n  slipway status my-app",
+Each project is listed with its latest deployment status, web address and workspace. Pass a project name to show only that one.`,
+	Example: "  slipway status\n  slipway status --workspace personal\n  slipway status my-app",
 	Args:    cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		workspace, err := workspaceOption(cmd)
+		if err != nil {
+			return err
+		}
 		cfg, err := loadConfig()
 		if err != nil {
 			return err
@@ -341,12 +329,28 @@ Each project is listed with its latest deployment status and web address. Pass a
 			if err := c.json(http.MethodGet, "/projects/"+args[0], nil, &p); err != nil {
 				return err
 			}
+			if err := p.checkWorkspace(workspace); err != nil {
+				return err
+			}
 			printProjects(cmd.OutOrStdout(), []project{p})
 			return nil
 		}
 		var ps []project
 		if err := c.json(http.MethodGet, "/projects", nil, &ps); err != nil {
 			return err
+		}
+		if workspace != "" {
+			filtered := ps[:0]
+			for _, p := range ps {
+				if p.workspace() == workspace {
+					filtered = append(filtered, p)
+				}
+			}
+			if len(filtered) == 0 {
+				fmt.Fprintf(cmd.OutOrStdout(), "No projects in the %s workspace.\n", workspace)
+				return nil
+			}
+			ps = filtered
 		}
 		printProjects(cmd.OutOrStdout(), ps)
 		return nil
@@ -360,9 +364,9 @@ func printProjects(w io.Writer, ps []project) {
 		return
 	}
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "NAME\tSTATUS\tURL")
+	fmt.Fprintln(tw, "NAME\tSTATUS\tURL\tWORKSPACE")
 	for _, p := range ps {
-		fmt.Fprintf(tw, "%s\t%s\t%s\n", p.Name, p.Status, p.URL)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", p.Name, p.Status, p.URL, p.workspace())
 	}
 	tw.Flush()
 }
