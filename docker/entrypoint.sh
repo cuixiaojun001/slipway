@@ -9,9 +9,13 @@ if [ ! -d /var/lib/rancher/k3s/data ]; then
 fi
 command -v kubectl >/dev/null || ln -sf /usr/local/bin/k3s /usr/local/bin/kubectl
 
-
 MIRROR="${SLIPWAY_DOCKER_MIRROR:-}"
 install -d /etc/rancher/k3s
+# Keep the node identity with the cluster when the Docker container is replaced.
+if [ ! -e /etc/rancher/node ]; then
+  install -d -m 0700 /var/lib/rancher/k3s/slipway-node
+  ln -s /var/lib/rancher/k3s/slipway-node /etc/rancher/node
+fi
 {
   echo "mirrors:"
   echo '  "localhost:5000":'
@@ -24,5 +28,6 @@ install -d /etc/rancher/k3s
   fi
 } > /etc/rancher/k3s/registries.yaml
 
+: > /run/slipway-ready
 /installer.sh &
 exec /bin/k3s server --write-kubeconfig-mode 644

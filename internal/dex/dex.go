@@ -13,6 +13,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/yaml"
 )
@@ -103,9 +104,28 @@ func (m *Manager) write(ctx context.Context, c map[string]any) error {
 	if dep.Spec.Template.Annotations == nil {
 		dep.Spec.Template.Annotations = map[string]string{}
 	}
-	dep.Spec.Template.Annotations["slipway.io/restarted-at"] = time.Now().UTC().Format(time.RFC3339)
+	dep.Spec.Template.Annotations["slipway.io/restarted-at"] = time.Now().UTC().Format(time.RFC3339Nano)
 	_, err = m.client.AppsV1().Deployments(m.namespace).Update(ctx, dep, metav1.UpdateOptions{})
 	return err
+}
+
+// WaitForLogin keeps the first sign-in from reaching the old Dex pod, which
+// has neither the new account nor the replacement pod's authorization state.
+func (m *Manager) WaitForLogin(ctx context.Context) error {
+	var stable bool
+	return wait.PollUntilContextTimeout(ctx, 2*time.Second, 30*time.Second, true, func(ctx context.Context) (bool, error) {
+		dep, err := m.client.AppsV1().Deployments(m.namespace).Get(ctx, m.deployment, metav1.GetOptions{})
+		if err != nil {
+			return false, err
+		}
+		status := dep.Status
+		ready := status.ObservedGeneration >= dep.Generation && status.Replicas > 0 &&
+			status.UpdatedReplicas == status.Replicas && status.AvailableReplicas == status.Replicas
+		// Require two consecutive observations so Traefik can drain the old endpoint.
+		done := stable && ready
+		stable = ready
+		return done, nil
+	})
 }
 
 // Users lists the accounts Dex knows about.
@@ -177,6 +197,11 @@ func (m *Manager) EnsureConfig(ctx context.Context, issuer, clientID, secret str
 	}
 	if _, ok := c["web"]; !ok {
 		c["web"] = map[string]any{"http": "0.0.0.0:5556"}
+	}
+	// Dex otherwise uses its embedded templates and ignores the addon's mounted files.
+	// Keep any frontend configuration the operator has supplied.
+	if _, ok := c["frontend"]; !ok {
+		c["frontend"] = map[string]any{"dir": "/srv/dex/web", "issuer": "Slipway"}
 	}
 	if _, ok := c["telemetry"]; !ok {
 		c["telemetry"] = map[string]any{"http": "0.0.0.0:5558"}

@@ -2,8 +2,12 @@ package dex
 
 import (
 	"context"
+	"errors"
 	"testing"
+	"testing/synctest"
+	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
@@ -15,6 +19,35 @@ func newManager(t *testing.T) *Manager {
 	client := fake.NewSimpleClientset(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "slipway-dex", Namespace: "slipway"},
 		Data: map[string]string{"config.yaml": "issuer: https://dex.example.com\nstorage:\n  type: sqlite3\nweb:\n  http: 0.0.0.0:5556\nenablePasswordDB: true\nstaticClients: []\nstaticPasswords: []\n"}})
 	return NewManager(client, "slipway")
+}
+
+func TestWaitForLogin(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		dep := &appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{Name: "slipway-dex", Namespace: "slipway", Generation: 2},
+			Status: appsv1.DeploymentStatus{
+				ObservedGeneration: 1, Replicas: 1, AvailableReplicas: 1, UpdatedReplicas: 1,
+			},
+		}
+		client := fake.NewSimpleClientset(dep)
+		m := NewManager(client, "slipway")
+		// The previous pod can report Ready while a configuration change is pending.
+		if err := m.WaitForLogin(ctx); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("stale deployment: got %v, want timeout", err)
+		}
+		dep.Status.ObservedGeneration = dep.Generation
+		if _, err := client.AppsV1().Deployments("slipway").UpdateStatus(ctx, dep, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		if err := m.WaitForLogin(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if time.Since(start) == 0 {
+			t.Fatal("redirected without allowing ingress endpoints to settle")
+		}
+	})
 }
 
 func TestUsersPreserveOtherSections(t *testing.T) {
@@ -75,6 +108,9 @@ func TestEnsureConfig(t *testing.T) {
 	if c["issuer"] != "http://localhost/dex" || c["telemetry"] == nil {
 		t.Fatalf("config not repaired: %v", c)
 	}
+	if frontend, ok := c["frontend"].(map[string]any); !ok || frontend["dir"] != "/srv/dex/web" || frontend["issuer"] != "Slipway" {
+		t.Fatalf("addon templates not enabled: %v", c["frontend"])
+	}
 	clients := c["staticClients"].([]any)
 	if len(clients) != 1 || clients[0].(map[string]any)["secret"] != "s3" {
 		t.Fatalf("client not registered: %v", clients)
@@ -89,6 +125,24 @@ func TestEnsureConfig(t *testing.T) {
 	}
 }
 
+func TestEnsureConfigPreservesCustomFrontend(t *testing.T) {
+	ctx := context.Background()
+	m := newManager(t)
+	if err := m.write(ctx, map[string]any{"frontend": map[string]any{"dir": "/custom", "issuer": "Example"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.EnsureConfig(ctx, "http://localhost/dex", "slipway", "secret", []string{"http://localhost:8080/auth/callback"}); err != nil {
+		t.Fatal(err)
+	}
+	c, err := m.read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if frontend, ok := c["frontend"].(map[string]any); !ok || frontend["dir"] != "/custom" || frontend["issuer"] != "Example" {
+		t.Fatalf("unexpected frontend: %v", c["frontend"])
+	}
+}
+
 func TestGitHubConnector(t *testing.T) {
 	ctx := context.Background()
 	m := newManager(t)
@@ -98,9 +152,26 @@ func TestGitHubConnector(t *testing.T) {
 	if err := m.SetGitHubConnector(ctx, "id-123", "secret-456", "https://dex.example.com/callback", "acme"); err != nil {
 		t.Fatal(err)
 	}
+	// Reopening the same installation must keep GitHub sign-in when the server
+	// refreshes the OAuth client and an administrator adds a password account.
+	m = NewManager(m.client, "slipway")
+	if err := m.EnsureConfig(ctx, "https://dex.example.com", "slipway", "new-secret", []string{"https://slipway.example.com/auth/callback"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.UpsertUser(ctx, "dev@example.com", "test-hash"); err != nil {
+		t.Fatal(err)
+	}
 	gc, ok, err := m.GitHubConnector(ctx)
 	if err != nil || !ok || gc.ClientID != "id-123" || gc.Org != "acme" || gc.RedirectURI != "https://dex.example.com/callback" {
 		t.Fatalf("connector = %+v ok=%v err=%v", gc, ok, err)
+	}
+	current, err := m.read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	github := current["connectors"].([]any)[0].(map[string]any)
+	if github["id"] != "github" || github["config"].(map[string]any)["clientSecret"] != "secret-456" {
+		t.Fatal("GitHub sign-in lost its connector ID or secret")
 	}
 	// Replacing keeps a single GitHub connector.
 	if err := m.SetGitHubConnector(ctx, "id-789", "secret-abc", "https://dex.example.com/callback", ""); err != nil {

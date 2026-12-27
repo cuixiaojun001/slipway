@@ -2,10 +2,12 @@ package api
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -24,7 +26,7 @@ var emailPattern = regexp.MustCompile(`^[^@\s]+@[^@\s]+\.[^@\s]+$`)
 type oidcState struct {
 	nonce     string
 	verifier  string
-	emailHint string
+	browserID string
 	expiry    time.Time
 }
 
@@ -70,6 +72,7 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if !s.authn.Enabled() {
 		http.Redirect(w, r, "/", http.StatusFound)
 		return
@@ -81,30 +84,45 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	data, err := s.authn.LoginWith(connector)
 	if err != nil {
-		http.Redirect(w, r, "/login?error="+err.Error(), http.StatusFound)
+		http.Redirect(w, r, "/login?error="+url.QueryEscape(err.Error()), http.StatusFound)
 		return
 	}
-	s.oidcStates.Store(data.State, oidcState{nonce: data.Nonce, verifier: data.CodeVerifier, expiry: time.Now().Add(oidcStateTTL)})
-	http.SetCookie(w, &http.Cookie{Name: "slipway_oidc", Value: data.State, Path: "/auth", HttpOnly: true,
-		SameSite: http.SameSiteLaxMode, MaxAge: int(oidcStateTTL.Seconds())})
+	// Each tab gets its own short-lived binding. A new sign-in must not
+	// invalidate a form another tab has already opened.
+	state := data.State
+	pending := oidcState{nonce: data.Nonce, verifier: data.CodeVerifier, browserID: rand.Text(), expiry: time.Now().Add(oidcStateTTL)}
+	s.oidcStates.Store(state, pending)
+	time.AfterFunc(oidcStateTTL, func() { s.oidcStates.Delete(state) })
+	http.SetCookie(w, s.loginCookie(state, pending.browserID, int(oidcStateTTL.Seconds())))
 	http.Redirect(w, r, data.URL, http.StatusFound)
 }
 
+func (s *Server) loginCookie(state, value string, age int) *http.Cookie {
+	return &http.Cookie{Name: "slipway_oidc_" + state, Value: value, Path: "/auth/callback",
+		HttpOnly: true, Secure: s.cfg.TLS, SameSite: http.SameSiteLaxMode, MaxAge: age}
+}
+
 func (s *Server) handleLoginCallback(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	state := r.URL.Query().Get("state")
-	cookie, err := r.Cookie("slipway_oidc")
-	if err != nil || cookie.Value == "" || cookie.Value != state {
-		http.Redirect(w, r, "/login?error=state+mismatch", http.StatusFound)
-		return
-	}
-	v, ok := s.oidcStates.LoadAndDelete(state)
-	if !ok || time.Now().After(v.(oidcState).expiry) {
+	v, ok := s.oidcStates.Load(state)
+	if !ok || !time.Now().Before(v.(oidcState).expiry) {
 		http.Redirect(w, r, "/login?error=login+expired", http.StatusFound)
 		return
 	}
 	st := v.(oidcState)
-	if r.URL.Query().Get("error") != "" {
-		http.Redirect(w, r, "/login?error="+r.URL.Query().Get("error"), http.StatusFound)
+	cookie, err := r.Cookie("slipway_oidc_" + state)
+	if err != nil || cookie.Value == "" || cookie.Value != st.browserID {
+		http.Redirect(w, r, "/login?error=state+mismatch", http.StatusFound)
+		return
+	}
+	if !s.oidcStates.CompareAndDelete(state, st) {
+		http.Redirect(w, r, "/login?error=login+expired", http.StatusFound)
+		return
+	}
+	http.SetCookie(w, s.loginCookie(state, "", -1))
+	if reason := r.URL.Query().Get("error"); reason != "" {
+		http.Redirect(w, r, "/login?error="+url.QueryEscape(reason), http.StatusFound)
 		return
 	}
 	email, err := s.authn.Exchange(r.Context(), r.URL.Query().Get("code"), st.verifier, st.nonce)
@@ -156,6 +174,13 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.createUser(w, r, req.Email, req.Password, store.RoleAdmin); err != nil {
 		return
+	}
+	// The dashboard starts OIDC as soon as setup returns. The account is
+	// already committed, so a slow rollout must not trigger another setup.
+	if s.users != nil {
+		if err := s.users.WaitForLogin(r.Context()); err != nil {
+			slog.Warn("administrator created but Dex is still starting", "err", err)
+		}
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"email": strings.ToLower(req.Email), "role": store.RoleAdmin})
 }
@@ -383,6 +408,7 @@ func (s *Server) handleDeviceToken(w http.ResponseWriter, r *http.Request) {
 // dexUsers is the subset of dex.Manager the API needs; it keeps the API package free
 // of a direct Kubernetes dependency for tests.
 type dexUsers interface {
+	WaitForLogin(ctx context.Context) error
 	UpsertUser(ctx context.Context, email, bcryptHash string) error
 	DeleteUser(ctx context.Context, email string) error
 	SetGitHubConnector(ctx context.Context, clientID, clientSecret, redirectURI, org string) error

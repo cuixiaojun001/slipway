@@ -19,7 +19,7 @@
 #   --github-webhook-secret <s>
 #   --automation-token <token>   Also accept this static token as an administrator, for CI
 #                     and scripts. People sign in with accounts instead.
-#   --local           Run on a developer machine or inside Docker: everything answers on
+#   --local           Run on a developer machine or inside Docker. Everything answers on
 #                     localhost (dashboard http://localhost:8080, apps at http://<name>.localhost).
 #   --skip-k3s        Use the cluster in the current KUBECONFIG instead of installing k3s.
 #   --skip-cli        Do not install the slipway CLI on this machine.
@@ -67,13 +67,32 @@ while [ $# -gt 0 ]; do
     --skip-k3s) SKIP_K3S=1; shift ;;
     --local) LOCAL=1; shift ;;
     --skip-cli) SKIP_CLI=1; shift ;;
-    -h|--help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,/^set -/ { /^#/p; }' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown option: $1" ;;
   esac
 done
 
-# Run from a checkout: prefer the addon directory next to this script.
-ADDON_DIR="$(cd "$(dirname "$0")/../addon" 2>/dev/null && pwd || true)"
+if [ "$LOCAL" -eq 1 ] && { [ -n "$DOMAIN" ] || [ -n "$EMAIL" ]; }; then
+  die "--local uses HTTP on localhost; omit --domain and --email"
+fi
+if [ -n "$DOMAIN" ]; then
+  label='[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
+  [[ "$DOMAIN" =~ ^$label(\.$label)*$ ]] || die "--domain expects a hostname such as apps.example.com, without a scheme or port"
+fi
+if [ -n "$IMAGE_TAR" ] && { [ ! -f "$IMAGE_TAR" ] || [ ! -r "$IMAGE_TAR" ]; }; then
+  die "cannot read --image-tar $IMAGE_TAR"
+fi
+[[ "$IMAGE" =~ ^[a-zA-Z0-9_./:@-]+$ ]] || die "invalid --image reference"
+if [ -n "$GH_APP_ID" ] && [ ! -f "$GH_APP_KEY" ]; then
+  die "--github-app-key must point to the app's .pem file"
+fi
+
+# A piped installer must not trust an unrelated ../addon in the caller's directory.
+if [ -n "${BASH_SOURCE[0]:-}" ]; then
+  ADDON_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../addon" 2>/dev/null && pwd || true)"
+fi
+TMP="$(mktemp -d)"
+trap 'rm -rf -- "$TMP"' EXIT
 
 need_root() {
   if [ "$(id -u)" -ne 0 ]; then
@@ -92,7 +111,7 @@ ensure_tool() {
 ensure_tool curl
 ensure_tool openssl
 
-if [ -f /etc/os-release ]; then
+if [ "$SKIP_K3S" -eq 0 ] && [ -f /etc/os-release ]; then
   . /etc/os-release
   case "${ID:-}:${VERSION_ID:-}" in
     ubuntu:22.04|ubuntu:24.04) ;;
@@ -142,10 +161,12 @@ if [ -n "$IMAGE_TAR" ]; then
   # `docker save` keeps the image name, so --image must match the name inside the tarball.
   log "importing $IMAGE_TAR"
   need_root
-  if command -v k3s >/dev/null 2>&1; then
-    k3s ctr -n k8s.io images import "$IMAGE_TAR"
-  else
+  # The bundled ctr is a k3s symlink. Ubuntu's standalone ctr may instead
+  # target Docker's containerd, which is not where k3s looks for images.
+  if [ "$SKIP_K3S" -eq 1 ] && command -v ctr >/dev/null 2>&1; then
     ctr -n k8s.io images import "$IMAGE_TAR"
+  else
+    k3s ctr -n k8s.io images import "$IMAGE_TAR"
   fi
 fi
 
@@ -155,11 +176,13 @@ if ! command -v vela >/dev/null 2>&1; then
   need_root
   curl -fsSL https://kubevela.io/script/install.sh | bash -s ${KUBEVELA_VERSION:-}
 fi
-if ! kubectl get namespace vela-system >/dev/null 2>&1; then
+core="$(kubectl -n vela-system get deployment/kubevela-vela-core --ignore-not-found -o name)"
+if [ -z "$core" ]; then
   log "installing KubeVela core"
   vela install
 fi
 kubectl -n vela-system wait --for=condition=Available deployment/kubevela-vela-core --timeout=600s
+kubectl -n vela-system wait --for=create policydefinition.core.oam.dev/apply-once componentdefinition.core.oam.dev/k8s-objects --timeout=300s
 
 # ---------------------------------------------------------------------------
 log "step 3/4: Slipway configuration"
@@ -176,20 +199,20 @@ elif [ -z "$DOMAIN" ]; then
 else
   BASE_DOMAIN="$DOMAIN"
 fi
-# In local mode the browser reaches everything through http://localhost:8080 (or port 80).
+# The local dashboard and Dex use the two ports exposed by the all-in-one image.
 PUBLIC_API_URL="$SCHEME://api.$BASE_DOMAIN"
 DEX_ISSUER="$SCHEME://dex.$BASE_DOMAIN"
 DEX_REDIRECT="$SCHEME://slipway.$BASE_DOMAIN/auth/callback"
 if [ "$LOCAL" -eq 1 ]; then
   PUBLIC_API_URL="http://localhost:8080"
   DEX_ISSUER="http://localhost/dex"
-  DEX_REDIRECT="http://localhost:8080/auth/callback"
+  DEX_REDIRECT="$PUBLIC_API_URL/auth/callback"
 fi
 
 kubectl create namespace slipway --dry-run=client -o yaml | kubectl apply -f -
 
 # Secrets survive re-runs: read what exists, generate what is missing.
-existing() { kubectl -n slipway get secret slipway-secrets -o "jsonpath={.data.$1}" 2>/dev/null | base64 -d 2>/dev/null || true; }
+existing() { kubectl -n slipway get secret slipway-secrets --ignore-not-found -o "jsonpath={.data.$1}" | base64 -d; }
 PG_PASSWORD="$(existing SLIPWAY_POSTGRES_PASSWORD)"; [ -n "$PG_PASSWORD" ] || PG_PASSWORD="$(openssl rand -hex 24)"
 OIDC_SECRET="$(existing SLIPWAY_OIDC_CLIENT_SECRET)"; [ -n "$OIDC_SECRET" ] || OIDC_SECRET="$(openssl rand -hex 24)"
 AUTOMATION_TOKEN="${AUTOMATION_TOKEN:-$(existing SLIPWAY_TOKEN)}"
@@ -219,7 +242,6 @@ kubectl -n slipway create configmap slipway-config \
   --dry-run=client -o yaml | kubectl apply -f -
 
 if [ -n "$GH_APP_ID" ]; then
-  [ -f "$GH_APP_KEY" ] || die "--github-app-key must point to the app's .pem file"
   log "storing GitHub App credentials"
   kubectl -n slipway create secret generic slipway-github \
     --from-literal=SLIPWAY_GITHUB_APP_ID="$GH_APP_ID" \
@@ -232,13 +254,14 @@ fi
 # runs next to buildkitd and is reached as localhost:5000, which BuildKit treats as plain HTTP.
 if [ -n "$MIRROR" ]; then
   kubectl -n slipway create configmap slipway-buildkit-config \
-    --from-file=buildkitd.toml=<(printf '[registry."docker.io"]\n  mirrors = ["%s"]\n' "$MIRROR") \
+    --from-literal=buildkitd.toml="$(printf '[registry."docker.io"]\n  mirrors = ["%s"]\n' "$MIRROR")" \
     --dry-run=client -o yaml | kubectl apply -f -
 fi
 
 if [ "$TLS" = "true" ]; then
   log "enabling HTTPS with cert-manager ($EMAIL)"
   vela addon enable cert-manager
+  kubectl -n cert-manager wait --for=create deployment/cert-manager --timeout=180s
   kubectl -n cert-manager wait --for=condition=Available deployment/cert-manager --timeout=600s
   cat <<TLS_EOF | kubectl apply -f -
 apiVersion: cert-manager.io/v1
@@ -259,16 +282,35 @@ TLS_EOF
 fi
 
 DASHBOARD_URL="$SCHEME://slipway.$BASE_DOMAIN"
-if [ "$LOCAL" -eq 1 ]; then
-  DASHBOARD_URL="http://localhost:8080"
-fi
 LOCAL_RULES=""
 if [ "$LOCAL" -eq 1 ]; then
-  LOCAL_RULES=$(printf '    - host: localhost\n      http:\n        paths:\n          - path: /dex\n            pathType: Prefix\n            backend:\n              service:\n                name: slipway-dex\n                port:\n                  number: 5556\n          - path: /\n            pathType: Prefix\n            backend:\n              service:\n                name: slipway-server\n                port:\n                  number: 8080')
+  DASHBOARD_URL="$PUBLIC_API_URL"
+  LOCAL_RULES=$(cat <<LOCAL_EOF
+    - host: $BASE_DOMAIN
+      http:
+        paths:
+          - path: /dex
+            pathType: Prefix
+            backend:
+              service:
+                name: slipway-dex
+                port:
+                  number: 5556
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: slipway-server
+                port:
+                  number: 8080
+LOCAL_EOF
+)
 fi
+API_ANNOTATIONS=""
 API_TLS=""
 if [ "$TLS" = "true" ]; then
-  API_TLS=$(printf '  annotations:\n    cert-manager.io/cluster-issuer: letsencrypt-prod\n  tls:\n    - hosts: [api.%s, slipway.%s, dex.%s]\n      secretName: slipway-api-tls' "$BASE_DOMAIN" "$BASE_DOMAIN" "$BASE_DOMAIN")
+  API_ANNOTATIONS=$(printf '  annotations:\n    cert-manager.io/cluster-issuer: letsencrypt-prod')
+  API_TLS=$(printf '  tls:\n    - hosts: [api.%s, slipway.%s, dex.%s]\n      secretName: slipway-api-tls' "$BASE_DOMAIN" "$BASE_DOMAIN" "$BASE_DOMAIN")
 fi
 cat <<INGRESS_EOF | kubectl apply -f -
 apiVersion: networking.k8s.io/v1
@@ -276,9 +318,10 @@ kind: Ingress
 metadata:
   name: slipway-api
   namespace: slipway
-$API_TLS
+$API_ANNOTATIONS
 spec:
   ingressClassName: traefik
+$API_TLS
   rules:
     - host: api.$BASE_DOMAIN
       http:
@@ -293,73 +336,73 @@ spec:
     - host: slipway.$BASE_DOMAIN
       http:
         paths: *paths
+    - host: dex.$BASE_DOMAIN
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: slipway-dex
+                port:
+                  number: 5556
+${LOCAL_RULES}
 INGRESS_EOF
 
 # ---------------------------------------------------------------------------
 log "step 4/4: Slipway addon"
-if [ -z "$ADDON_DIR" ] || [ ! -f "$ADDON_DIR/metadata.yaml" ]; then
-  TMP="$(mktemp -d)"
-  curl -fsSL "${GITHUB_PROXY}https://github.com/cuixiaojun001/slipway/archive/refs/heads/main.tar.gz" | tar -xz -C "$TMP"
-  ADDON_DIR="$TMP/slipway-main/addon"
-fi
-vela addon enable "$ADDON_DIR"
-kubectl -n slipway set image deployment/slipway-server server="$IMAGE"
-if [ -n "$IMAGE_TAR" ]; then
-  # The image was imported into containerd directly; never try to pull it.
-  kubectl -n slipway patch deployment/slipway-server --type=json \
-    -p '[{"op":"replace","path":"/spec/template/spec/containers/0/imagePullPolicy","value":"Never"}]' >/dev/null
+if [ -n "$ADDON_DIR" ] && [ -f "$ADDON_DIR/metadata.yaml" ]; then
+  cp -R "$ADDON_DIR" "$TMP/addon"
+else
+  curl --retry 3 -fsSL "${GITHUB_PROXY}https://github.com/cuixiaojun001/slipway/archive/refs/heads/main.tar.gz" -o "$TMP/source.tar.gz"
+  tar -xzf "$TMP/source.tar.gz" -C "$TMP" slipway-main/addon
+  mv "$TMP/slipway-main/addon" "$TMP/addon"
 fi
 
-# KubeVela applies addon resources asynchronously; wait for the objects before their rollouts.
-for d in slipway-buildkit slipway-dex slipway-server; do
-  n=0
-  until kubectl -n slipway get "deployment/$d" >/dev/null 2>&1 || [ $n -ge 60 ]; do sleep 2; n=$((n+1)); done
+# An expired Dex request no longer carries a usable callback. Point retries at
+# the installed dashboard, independent of the failed request's URL or referrer.
+UI="$TMP/addon/resources/06-dex-ui.yaml"
+sed "s|http://localhost:8080/|$DASHBOARD_URL/|g" "$UI" > "$TMP/ui.yaml"
+mv "$TMP/ui.yaml" "$UI"
+# ConfigMap files mounted with subPath only refresh when the pod is replaced.
+DEX="$TMP/addon/resources/07-dex-deployment.yaml"
+ui_revision="$(cksum < "$UI" | awk '{print $1}')"
+kubectl patch --local -f "$DEX" --type=strategic \
+  -p "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"slipway.io/dex-ui\":\"$ui_revision\"}}}}}" \
+  -o yaml > "$TMP/dex.yaml"
+mv "$TMP/dex.yaml" "$DEX"
+
+# KubeVela creates and reconciles the Deployment asynchronously. Give it the
+# final image and pull policy up front, including on a fresh, offline install.
+SERVER="$TMP/addon/resources/05-deployment.yaml"
+pull_policy=Always
+if [ -n "$IMAGE_TAR" ]; then pull_policy=Never; fi
+patch="$(printf '{"spec":{"template":{"spec":{"containers":[{"name":"server","image":"%s","imagePullPolicy":"%s"}]}}}}' "$IMAGE" "$pull_policy")"
+kubectl patch --local -f "$SERVER" --type=strategic -p "$patch" -o yaml > "$TMP/server.yaml"
+mv "$TMP/server.yaml" "$SERVER"
+previous_server="$(kubectl -n slipway get deployment/slipway-server --ignore-not-found -o name)"
+vela addon enable "$TMP/addon"
+
+for workload in deployment/slipway-buildkit deployment/slipway-dex deployment/slipway-server statefulset/slipway-postgres; do
+  kubectl -n slipway wait --for=create "$workload" --timeout=180s
 done
+kubectl -n slipway wait --for="jsonpath={.spec.template.spec.containers[0].image}=$IMAGE" deployment/slipway-server --timeout=180s
 
-# Keep accounts that were created through the dashboard when (re)applying the Dex config.
-existing_users="$(kubectl -n slipway get configmap slipway-dex -o jsonpath='{.data.config\.yaml}' 2>/dev/null | awk '/^staticPasswords:/{f=1; print; next} f && /^[^ #-]/{f=0} f' || true)"
-[ -n "$existing_users" ] || existing_users="staticPasswords: []"
-# Dex is the identity provider behind account sign-in. The addon starts it with a
-# placeholder configuration; apply the real one and restart it before the server
-# discovers the issuer.
-cat <<DEX_EOF | kubectl apply -f - >/dev/null 2>&1
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: slipway-dex
-  namespace: slipway
-data:
-  config.yaml: |
-    issuer: $DEX_ISSUER
-    storage:
-      type: sqlite3
-      config:
-        file: /data/dex.db
-    web:
-      http: 0.0.0.0:5556
-    telemetry:
-      http: 0.0.0.0:5558
-    enablePasswordDB: true
-    staticClients:
-      - id: slipway
-        redirectURIs:
-          - '$DEX_REDIRECT'
-        name: Slipway
-        secret: $OIDC_SECRET
-    ${existing_users}
-DEX_EOF
-kubectl -n slipway rollout restart deployment/slipway-dex >/dev/null
-
-for d in slipway-buildkit slipway-dex slipway-server; do
+# The server's EnsureConfig updates the issuer and OAuth client without
+# replacing users or connectors. Restart existing pods to reload envFrom.
+if [ -n "$previous_server" ]; then
+  kubectl -n slipway rollout restart deployment/slipway-server
+fi
+for d in slipway-buildkit slipway-server slipway-dex; do
   kubectl -n slipway rollout status "deployment/$d" --timeout=600s
 done
 kubectl -n slipway rollout status statefulset/slipway-postgres --timeout=600s
 
 if [ "$SKIP_CLI" -eq 0 ] && ! command -v slipway >/dev/null 2>&1; then
   ARCH="$(uname -m)"; case "$ARCH" in x86_64) ARCH=amd64 ;; aarch64) ARCH=arm64 ;; esac
-  if curl -fsSL "${GITHUB_PROXY}https://github.com/cuixiaojun001/slipway/releases/latest/download/slipway_linux_$ARCH" -o /tmp/slipway; then
+  if curl --retry 3 -fsSL "${GITHUB_PROXY}https://github.com/cuixiaojun001/slipway/releases/latest/download/slipway_linux_$ARCH" -o "$TMP/slipway"; then
     need_root
-    install -m 0755 /tmp/slipway /usr/local/bin/slipway
+    install -m 0755 "$TMP/slipway" /usr/local/bin/slipway
   else
     warn "no CLI release downloaded; build it from source with: go build -o slipway ./cmd/cli"
   fi
@@ -373,15 +416,13 @@ cat <<EOF
   API address : $PUBLIC_API_URL
   Apps        : $SCHEME://<project>.$BASE_DOMAIN
 
-if [ -n "$GH_APP_ID" ]; then
-  printf '\n  GitHub webhook URL for your App settings:\n    %s://api.%s/webhooks/github\n' "$SCHEME" "$BASE_DOMAIN"
-fi
+Open the dashboard to sign in or create your first administrator account.
+On your laptop:
 
-Open the dashboard once to create the first administrator account, then invite
-your team from the Team page. On your laptop:
-
-  slipway login $SCHEME://api.$BASE_DOMAIN
-  cd my-app && slipway deploy
+  slipway login $PUBLIC_API_URL
   cd my-app && slipway deploy
 
 EOF
+if [ -n "$GH_APP_ID" ]; then
+  printf '  GitHub webhook URL: %s/webhooks/github\n' "$PUBLIC_API_URL"
+fi

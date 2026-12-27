@@ -29,11 +29,43 @@ spec:
           volumeMounts:
             - name: config
               mountPath: /etc/dex
+            # Preserve Dex's bundled device templates and static assets.
+            - name: ui
+              mountPath: /srv/dex/web/templates/header.html
+              subPath: header.html
+              readOnly: true
+            - name: ui
+              mountPath: /srv/dex/web/templates/password.html
+              subPath: password.html
+              readOnly: true
+            - name: ui
+              mountPath: /srv/dex/web/templates/login.html
+              subPath: login.html
+              readOnly: true
+            - name: ui
+              mountPath: /srv/dex/web/templates/error.html
+              subPath: error.html
+              readOnly: true
+            - name: ui
+              mountPath: /srv/dex/web/templates/approval.html
+              subPath: approval.html
+              readOnly: true
+            - name: ui
+              mountPath: /srv/dex/web/static/slipway.css
+              subPath: slipway.css
+              readOnly: true
+            - name: ui
+              mountPath: /srv/dex/web/static/slipway.js
+              subPath: slipway.js
+              readOnly: true
             - name: data
               mountPath: /data
       volumes:
         - name: config
           configMap:
             name: slipway-dex
+        - name: ui
+          configMap:
+            name: slipway-dex-ui
         - name: data
           emptyDir: {}

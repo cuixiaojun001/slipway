@@ -20,43 +20,49 @@ until kubectl wait --for=condition=Ready node --all --timeout=20s >/dev/null 2>&
   sleep 3
 done
 
-# The server image ships inside this image; import it once containerd is up so the
-# first boot does not depend on reaching ghcr.io from inside the container.
-if [ -f /images/server.tar ]; then
-  /bin/ctr -n k8s.io images import /images/server.tar >/dev/null 2>&1 \
-    || echo "server image import failed; the installer will pull the image instead"
+# On restart the API can briefly report yesterday's Ready status. Probe the
+# actual KubeVela pod behind the admission webhook before updating the addon.
+if kubectl -n vela-system get service/vela-core-webhook >/dev/null 2>&1; then
+  echo "==> Waiting for the KubeVela webhook"
+  for _ in {1..45}; do
+    pods="$(kubectl -n vela-system get endpointslices -l kubernetes.io/service-name=vela-core-webhook \
+      -o jsonpath='{.items[*].endpoints[?(@.conditions.ready==true)].targetRef.name}' --request-timeout=3s 2>/dev/null)"
+    if [ -n "$pods" ] && kubectl get --request-timeout=3s \
+      --raw="/api/v1/namespaces/vela-system/pods/${pods%% *}:9440/proxy/readyz" >/dev/null 2>&1; then
+      break
+    fi
+    sleep 2
+  done
 fi
-
-# Pods left over from an earlier run of this container can hang in Terminating because
-# their containers vanished with the previous runtime; clear them so controllers replace them.
-for pod in $(kubectl get pods -A --field-selector=status.phase=Terminating -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}{"\n"}{end}' 2>/dev/null); do
-  kubectl delete pod "${pod#*/}" -n "${pod%%/*}" --force --grace-period=0 >/dev/null 2>&1 || true
-done
 
 echo "==> Installing Slipway (the first run downloads images and takes a few minutes; later runs are quick)"
 MIRROR="${SLIPWAY_DOCKER_MIRROR:-}"
 attempt=0
+# Let the installer import the bundled server and set its pull policy together.
 TAR_ARGS=()
 [ -f /images/server.tar ] && TAR_ARGS=(--image-tar /images/server.tar)
 until bash /slipway/install/install.sh --skip-k3s --skip-cli --local ${MIRROR:+--mirror "$MIRROR"} \
         --image "${SLIPWAY_SERVER_IMAGE:-ghcr.io/cuixiaojun001/slipway/server:dev}" "${TAR_ARGS[@]}"; do
   attempt=$((attempt+1))
   if [ $attempt -ge 10 ]; then break; fi
-  echo "==> Not everything is up yet (images are still downloading); retrying in 60s ($attempt/9)"
+  echo "==> Installation incomplete. Retrying in 60s ($attempt/9)"
   sleep 60
 done
 if [ $attempt -lt 10 ]; then
-  cat <<EOM
-
-  Slipway is ready: open http://localhost:8080 and create the first account.
-  Apps answer at http://<project>.localhost (port 80 must be published).
-
-EOM
-else
-  cat <<EOM
+  for _ in {1..60}; do
+    if /healthcheck.sh 2>/dev/null; then
+      echo ready > /run/slipway-ready
+      echo "==> Slipway is ready: http://localhost:8080"
+      exit 0
+    fi
+    sleep 2
+  done
+  echo "The dashboard or Dex route did not become ready. Check Traefik and port 80."
+fi
+cat <<EOM
 
   Slipway installation failed; the output above explains why. The container keeps
   running so you can inspect it:  docker exec -it <name> kubectl -n slipway get pods
 
 EOM
-fi
+exit 1

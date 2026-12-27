@@ -33,6 +33,7 @@ if ! kubectl get namespace vela-system >/dev/null 2>&1; then
   vela install
 fi
 kubectl -n vela-system wait --for=condition=Available deployment/kubevela-vela-core --timeout=600s
+kubectl -n vela-system wait --for=create policydefinition.core.oam.dev/apply-once componentdefinition.core.oam.dev/k8s-objects --timeout=300s
 
 echo "==> configuring slipway"
 kubectl create namespace slipway --dry-run=client -o yaml | kubectl apply -f -
@@ -117,59 +118,30 @@ spec:
 EOF
 
 echo "==> enabling the slipway addon"
-vela addon enable ./addon
-
-
 # BuildKit pulls base images from Docker Hub; a mirror helps where that is slow or blocked.
 if [ -n "${DOCKER_MIRROR:-}" ]; then
   kubectl -n slipway create configmap slipway-buildkit-config \
-    --from-file=buildkitd.toml=<(printf '[registry."docker.io"]\n  mirrors = ["%s"]\n' "$DOCKER_MIRROR") \
+    --from-literal=buildkitd.toml="$(printf '[registry."docker.io"]\n  mirrors = ["%s"]\n' "$DOCKER_MIRROR")" \
     --dry-run=client -o yaml | kubectl apply -f -
-  kubectl -n slipway rollout restart deployment/slipway-buildkit
 fi
+vela addon enable ./addon
 
 echo "==> building the server image"
 go build -o bin/server ./cmd/server
 go build -o bin/slipway ./cmd/cli
 docker build -q -t "$IMAGE" .
 k3d image import "$IMAGE" -c "$CLUSTER"
-kubectl -n slipway set image deployment/slipway-server server="$IMAGE"
-kubectl -n slipway patch deployment/slipway-server --type=json   -p '[{"op":"replace","path":"/spec/template/spec/containers/0/imagePullPolicy","value":"Never"}]' >/dev/null
-
 for d in slipway-buildkit slipway-dex slipway-server; do
-  n=0
-  until kubectl -n slipway get "deployment/$d" >/dev/null 2>&1 || [ $n -ge 60 ]; do sleep 2; n=$((n+1)); done
+  kubectl -n slipway wait --for=create "deployment/$d" --timeout=180s
 done
-# Keep accounts that were created through the dashboard when (re)applying the Dex config.
-existing_users="$(kubectl -n slipway get configmap slipway-dex -o jsonpath='{.data.config\.yaml}' 2>/dev/null | awk '/^staticPasswords:/{f=1; print; next} f && /^[^ #-]/{f=0} f' || true)"
-[ -n "$existing_users" ] || existing_users="staticPasswords: []"
-cat <<EOF2 | kubectl apply -f -
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: slipway-dex
-  namespace: slipway
-data:
-  config.yaml: |
-    issuer: $DEX_ISSUER
-    storage:
-      type: sqlite3
-      config:
-        file: /data/dex.db
-    web:
-      http: 0.0.0.0:5556
-    telemetry:
-      http: 0.0.0.0:5558
-    enablePasswordDB: true
-    staticClients:
-      - id: slipway
-        redirectURIs:
-          - '$DEX_REDIRECT'
-        name: Slipway
-        secret: $OIDC_SECRET
-    ${existing_users}
-EOF2
-kubectl -n slipway rollout restart deployment/slipway-dex >/dev/null
+if [ -n "${DOCKER_MIRROR:-}" ]; then
+  kubectl -n slipway rollout restart deployment/slipway-buildkit
+fi
+# The server reconciles Dex's issuer and client while preserving accounts and connectors.
+# Refresh both deployments to load the newly imported :dev image and mounted UI files.
+kubectl -n slipway patch deployment/slipway-server --type=strategic \
+  -p "{\"spec\":{\"template\":{\"spec\":{\"containers\":[{\"name\":\"server\",\"image\":\"$IMAGE\",\"imagePullPolicy\":\"Never\"}]}}}}" >/dev/null
+kubectl -n slipway rollout restart deployment/slipway-dex deployment/slipway-server >/dev/null
 for d in slipway-buildkit slipway-dex slipway-server; do
   kubectl -n slipway rollout status "deployment/$d" --timeout=600s
 done

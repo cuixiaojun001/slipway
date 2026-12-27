@@ -1,0 +1,327 @@
+# Dex supplies the request URLs and handles credentials, approval and callbacks.
+# English is the fallback for clients with JavaScript disabled.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: slipway-dex-ui
+  namespace: slipway
+data:
+  header.html: |
+    <!doctype html>
+    <html lang="en">
+      <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="color-scheme" content="light dark">
+        <title data-zh="登录 {{ issuer }}">Log in to {{ issuer }}</title>
+        <script src="{{ url .ReqPath "static/slipway.js" }}"></script>
+        <link rel="stylesheet" href="{{ url .ReqPath "static/slipway.css" }}">
+      </head>
+      <body>
+        <header>
+          <div class="brand"><span class="mark" aria-hidden="true"></span>{{ issuer }}</div>
+          <div class="preferences" hidden>
+            <label class="lang" title="Language / 语言">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
+              <span data-zh="中文">EN</span>
+              <select id="locale" aria-label="Language / 语言">
+                <option value="auto">跟随浏览器 / Auto</option>
+                <option value="zh-CN" lang="zh-CN">简体中文</option>
+                <option value="en" lang="en">English</option>
+              </select>
+            </label>
+            <div class="theme" role="group" aria-label="Appearance" data-zh-label="主题">
+              <button type="button" data-theme="light" title="Light" aria-label="Light" data-zh-label="浅色">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4"/></svg>
+              </button>
+              <button type="button" data-theme="dark" title="Dark" aria-label="Dark" data-zh-label="深色">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20.5 14A9 9 0 0 1 10 3.5 9 9 0 1 0 20.5 14Z"/></svg>
+              </button>
+              <button type="button" data-theme="system" title="Follow system" aria-label="Follow system" data-zh-label="跟随系统">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2.5" y="3.5" width="19" height="13.5" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+              </button>
+            </div>
+          </div>
+        </header>
+        <div class="auth" role="main">
+  password.html: |
+    {{ template "header.html" . }}
+    <h1 data-zh="登录 {{ issuer }}">Log in to {{ issuer }}</h1>
+    <form method="post" action="{{ .PostURL }}">
+      {{ $email := eq .UsernamePrompt "Email Address" "Email" }}
+      {{ $prompt := .UsernamePrompt }}{{ if $email }}{{ $prompt = "Email address" }}{{ end }}
+      <input id="login" name="login" type="text" autocomplete="username" autocapitalize="none"
+             aria-label="{{ $prompt }}" placeholder="{{ $prompt }}" {{ if $email }}inputmode="email" data-zh-label="邮箱地址"{{ end }}
+             spellcheck="false" value="{{ .Username }}" required {{ if not .Username }}autofocus{{ end }}>
+      <div class="credential">
+        <input id="password" name="password" type="password" autocomplete="current-password"
+               aria-label="Password" placeholder="Password" data-zh-label="密码" required
+               {{ if .Invalid }}aria-describedby="login-error" aria-invalid="true" autofocus{{ end }}>
+        <button type="button" id="reveal" aria-label="Show password" aria-controls="password" hidden>
+          <svg aria-hidden="true" viewBox="0 0 24 24">
+            <path d="M2 12Q12 -4 22 12Q12 28 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="slash" d="M3 3L21 21"/>
+          </svg>
+        </button>
+      </div>
+      {{ if .Invalid }}
+      <div id="login-error" role="alert" data-zh="{{ if $email }}邮箱{{ else }}{{ .UsernamePrompt }}{{ end }}或密码有误，请重试。">Incorrect {{ if $email }}email{{ else }}{{ .UsernamePrompt | lower }}{{ end }} or password. Please try again.</div>
+      {{ end }}
+      <button type="submit" id="submit-login" class="wide primary" data-zh="登录">Log in</button>
+    </form>
+    {{ if .BackLink }}
+    <a class="back" href="{{ .BackLink }}" data-zh="使用其他方式登录">Use another login method</a>
+    {{ else }}
+    <p class="note" data-zh="需要账号？请联系管理员。">Need an account? Ask your admin.</p>
+    {{ end }}
+    {{ template "footer.html" . }}
+  login.html: |
+    {{ template "header.html" . }}
+    <h1 data-zh="登录 {{ issuer }}">Log in to {{ issuer }}</h1>
+    {{ range $i, $_ := .Connectors }}
+      {{ if $i }}<div class="line"></div>{{ end }}
+      {{ if eq .Type "local" }}
+      <a class="wide primary provider" href="{{ .URL }}">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2.5" y="4.5" width="19" height="15" rx="2"/><path d="m3 6 9 7 9-7"/></svg>
+        <span data-zh="使用邮箱继续">Continue with Email</span>
+      </a>
+      {{ else }}
+      <a class="wide provider" href="{{ .URL }}">
+        {{ if eq .Type "github" }}<span class="github" aria-hidden="true"></span>{{ end }}
+        <span data-zh="使用 {{ .Name }} 继续">Continue with {{ .Name }}</span>
+      </a>
+      {{ end }}
+    {{ end }}
+    <p class="note" data-zh="需要账号？请联系管理员。">Need an account? Ask your admin.</p>
+    {{ template "footer.html" . }}
+  approval.html: |
+    {{ template "header.html" . }}
+    <h1 data-zh="确认授权">Grant Access</h1>
+    {{ if .Scopes }}
+    <p data-zh="{{ .Client }} 请求以下权限">{{ .Client }} would like to:</p>
+    <ul class="dex-list">
+      {{ range .Scopes }}
+        {{ if eq . "View basic profile information" }}
+          <li data-zh="查看基本资料">{{ . }}</li>
+        {{ else if eq . "View your email address" }}
+          <li data-zh="查看邮箱地址">{{ . }}</li>
+        {{ else }}
+          <li>{{ . }}</li>
+        {{ end }}
+      {{ end }}
+    </ul>
+    {{ else }}
+    <p data-zh="{{ .Client }} 未请求任何个人信息。">{{ .Client }} has not requested any personal information.</p>
+    {{ end }}
+    <hr>
+    <form method="post">
+      <input type="hidden" name="req" value="{{ .AuthReqID }}">
+      <input type="hidden" name="approval" value="approve">
+      <button type="submit" class="dex-btn theme-btn--success" data-zh="允许访问">Grant Access</button>
+    </form>
+    <form method="post">
+      <input type="hidden" name="req" value="{{ .AuthReqID }}">
+      <input type="hidden" name="approval" value="rejected">
+      <button type="submit" class="dex-btn theme-btn-provider" data-zh="取消">Cancel</button>
+    </form>
+    {{ template "footer.html" . }}
+  error.html: |
+    {{ template "header.html" . }}
+    {{ if eq .ErrMsg "Requested resource does not exist." "User session has expired." "Unauthorized request" }}
+    <h1 data-zh="登录链接已失效">Login link expired</h1>
+    <p class="retry-note" role="alert" data-zh="这个链接已过期或已使用。请重新登录。">This link has expired or was already used. Start again to sign in.</p>
+    <a class="wide primary" id="restart-login" href="http://localhost:8080/auth/login" data-zh="重新登录">Restart sign-in</a>
+    {{ else if eq .ErrMsg "Approval rejected." }}
+    <h1 data-zh="已取消登录">Login canceled</h1>
+    <p class="retry-note" data-zh="未授予访问权限。">No access was granted.</p>
+    <a class="wide" href="http://localhost:8080/login" data-zh="返回登录页">Back to sign-in</a>
+    {{ else }}
+    <h1 data-zh="登录失败">Login failed</h1>
+    <p class="retry-note" role="alert">{{ .ErrType }}<br>{{ .ErrMsg }}</p>
+    <a class="wide" href="http://localhost:8080/login" data-zh="返回登录页">Back to sign-in</a>
+    {{ end }}
+    {{ template "footer.html" . }}
+  slipway.js: |
+    // Apply the dashboard's theme before paint. CSS tracks the system when unset.
+    const root = document.documentElement;
+    const preference = document.cookie.match(/(?:^|;\s*)slipway_theme=(light|dark)(?:;|$)/);
+    if (preference) root.style.colorScheme = preference[1];
+
+    function savePreference(key, choice) {
+      const domain = location.hostname.match(/^(?:dex|slipway|api)\.(.+\..+)$/)?.[1];
+      const scope = domain ? "; Domain=" + domain : "";
+      const secure = location.protocol === "https:" ? "; Secure" : "";
+      document.cookie = key + "=" + choice + "; Path=/; Max-Age=31536000; SameSite=Lax" + scope + secure;
+    }
+
+    document.addEventListener("DOMContentLoaded", () => {
+      const buttons = document.querySelectorAll("[data-theme]");
+      function select(choice) {
+        root.style.colorScheme = choice === "system" ? "" : choice;
+        buttons.forEach(button => button.setAttribute("aria-pressed", String(button.dataset.theme === choice)));
+      }
+      select(root.style.colorScheme || "system");
+      buttons.forEach(button => button.addEventListener("click", () => {
+        const choice = button.dataset.theme;
+        select(choice);
+        savePreference("slipway_theme", choice);
+      }));
+
+      const reveal = document.getElementById("reveal");
+      const password = document.getElementById("password");
+      function updateReveal() {
+        if (!reveal) return;
+        const visible = password.type === "text";
+        const label = root.lang === "zh-CN" ? (visible ? "隐藏密码" : "显示密码") : (visible ? "Hide password" : "Show password");
+        reveal.setAttribute("aria-label", label);
+      }
+      if (reveal) {
+        reveal.hidden = false;
+        reveal.addEventListener("click", () => {
+          password.type = password.type === "password" ? "text" : "password";
+          updateReveal();
+        });
+      }
+
+      // Change only marked text and labels. Never replace fields, actions or provider URLs.
+      const picker = document.getElementById("locale");
+      picker.value = document.cookie.match(/(?:^|;\s*)slipway_locale=(zh-CN|en|auto)(?:;|$)/)?.[1] || "auto";
+      const texts = Array.from(document.querySelectorAll("[data-zh]"), el => [el, el.textContent]);
+      const labels = Array.from(document.querySelectorAll("[data-zh-label]"), el => [el, el.getAttribute("aria-label")]);
+      function localize() {
+        const zh = picker.value === "zh-CN" || (picker.value === "auto" && /^zh/i.test(navigator.language));
+        root.lang = zh ? "zh-CN" : "en";
+        for (const [el, english] of texts) el.textContent = zh ? el.dataset.zh : english;
+        for (const [el, english] of labels) {
+          const label = zh ? el.dataset.zhLabel : english;
+          el.setAttribute("aria-label", label);
+          if (el.hasAttribute("placeholder")) el.placeholder = label;
+          if (el.hasAttribute("title")) el.title = label;
+        }
+        updateReveal();
+      }
+      localize();
+      document.querySelector(".preferences").hidden = false;
+      window.addEventListener("languagechange", localize);
+      picker.addEventListener("change", () => {
+        localize();
+        savePreference("slipway_locale", picker.value);
+      });
+    });
+  slipway.css: |
+    :root {
+      color-scheme: light dark;
+      --bg: light-dark(#fafafa, #0a0a0a);
+      --surface: light-dark(#fff, #151515);
+      --fg: light-dark(#171717, #f5f5f5);
+      --muted: light-dark(#666, #aaa);
+      --edge: light-dark(#e2e2e2, #333);
+      --soft: light-dark(#eee, #292929);
+      --error: light-dark(#b4232b, #ff9098);
+      font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { background: var(--bg); color: var(--fg); margin: 0; }
+    button, input { font: inherit; color: inherit; }
+    button { border: 0; background: none; cursor: pointer; }
+    button:hover, .wide:hover, .back:hover, .theme-btn-provider:hover { background: var(--soft); }
+    a { text-decoration: none; color: inherit; }
+    :focus-visible, input:focus { outline: 2px solid #3687df; outline-offset: 2px; }
+    header { height: 76px; padding: 0 28px; display: flex; justify-content: space-between; align-items: center; }
+    .brand { display: flex; align-items: center; gap: 9px; font-weight: 620; font-size: 19px; letter-spacing: -.65px; }
+    .mark {
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      background: conic-gradient(from 180deg, var(--fg), light-dark(#b1b1b1, #676767), var(--fg));
+    }
+    .preferences, .lang { display: flex; align-items: center; gap: 12px; }
+    .lang { position: relative; gap: 5px; font-size: 13px; color: var(--muted); padding: 6px 4px; cursor: pointer; }
+    .lang:focus-within { outline: 2px solid #3687df; border-radius: 6px; }
+    .lang select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+    .lang:hover { color: var(--fg); }
+    .theme {
+      display: inline-flex;
+      gap: 1px;
+      border: 1px solid var(--edge);
+      background: var(--surface);
+      padding: 3px;
+      border-radius: 22px;
+      color: var(--muted);
+    }
+    .theme button { width: 32px; height: 30px; display: grid; place-items: center; border-radius: 18px; }
+    .theme [aria-pressed=true] { background: var(--soft); color: var(--fg); }
+    svg {
+      width: 17px;
+      height: 17px;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.65;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    .auth {
+      max-width: 346px;
+      width: calc(100% - 44px);
+      margin: clamp(26px, 10vh, 132px) auto 60px;
+      text-align: center;
+      overflow-wrap: anywhere;
+    }
+    h1, h2 { font-size: 32px; line-height: 1.2; letter-spacing: -1.3px; font-weight: 650; margin: 0 0 30px; }
+    h1:lang(zh-CN) { letter-spacing: -.6px; }
+    .auth input, .wide, .dex-btn {
+      width: 100%;
+      min-height: 44px;
+      border-radius: 9px;
+      padding: 9px 13px;
+      background: var(--surface);
+      border: 1px solid var(--edge);
+      box-shadow: 0 1px 2px #00000006;
+      font-size: 16px;
+    }
+    input::placeholder { color: light-dark(#767676, #939393); }
+    .wide, .dex-btn { display: flex; align-items: center; justify-content: center; font-weight: 500; gap: 10px; }
+    .github { width: 20px; height: 20px; background: currentColor; mask: url("img/github-icon.svg") center / contain no-repeat; }
+    .wide.primary, .theme-btn--success, .theme-btn--primary { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+    .primary:hover, .theme-btn--success:hover, .theme-btn--primary:hover { opacity: .87; }
+    .line, hr { height: 1px; border: 0; background: var(--edge); margin: 18px 0; }
+    .note { margin: 36px 0 0; font-size: 14px; color: var(--muted); }
+    .retry-note { margin: 0 0 22px; color: var(--muted); }
+    .credential { position: relative; margin: 12px 0 16px; }
+    #password { padding-right: 46px; }
+    #reveal {
+      display: grid;
+      place-items: center;
+      position: absolute;
+      right: 1px;
+      top: 1px;
+      width: 43px;
+      height: 43px;
+      border-radius: 8px;
+      color: var(--muted);
+    }
+    #password[type=password] + #reveal .slash { display: none; }
+    #login-error { font-size: 14px; margin-bottom: 14px; text-align: left; color: var(--error); }
+    .auth input[aria-invalid=true] { border-color: var(--error); }
+    .back { display: inline-block; font-size: 14px; margin-top: 22px; color: var(--muted); padding: 8px 12px; border-radius: 8px; }
+    .dex-list { text-align: left; color: var(--muted); }
+    .theme-btn-provider { margin-top: 12px; }
+    .theme-form-row + .dex-btn { margin-top: 16px; }
+    @media (max-width: 580px) {
+      header { padding: 0 18px; height: 67px; }
+      .brand { font-size: 17px; }
+      .theme button { width: 36px; height: 34px; }
+      h1, h2 { font-size: 28px; }
+      .auth { margin-top: 8svh; }
+    }
+    @media (max-width: 375px) {
+      .preferences { gap: 6px; }
+      header { padding: 0 12px; }
+      .theme button { width: 31px; }
+      .brand { font-size: 16px; gap: 5px; }
+    }
+    @media (forced-colors: active) {
+      button, .wide { border: 1px solid ButtonText; }
+      .theme [aria-pressed=true] { outline: 2px solid Highlight; }
+    }

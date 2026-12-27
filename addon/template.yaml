@@ -1,0 +1,16 @@
+apiVersion: core.oam.dev/v1beta1
+kind: Application
+spec:
+  # The server owns accounts, connectors and the OAuth client after the first
+  # install. Re-enabling the addon must not restore the empty Dex placeholder.
+  policies:
+    - name: preserve-dex-config
+      type: apply-once
+      properties:
+        enable: true
+        rules:
+          - selector:
+              resourceTypes: ["ConfigMap"]
+              resourceNames: ["slipway-dex"]
+            strategy:
+              path: ["data"]
