@@ -72,8 +72,9 @@ func (l *LogBuffer) Done() bool {
 // Subscribe returns a channel that replays the log so far and then streams new lines.
 // The channel is closed when the buffer closes or cancel is called.
 func (l *LogBuffer) Subscribe() (<-chan string, func()) {
-	ch := make(chan string, 1024)
 	l.mu.Lock()
+	// The entire replay must fit before the caller can start reading.
+	ch := make(chan string, len(l.lines)+1024)
 	for _, line := range l.lines {
 		ch <- line
 	}

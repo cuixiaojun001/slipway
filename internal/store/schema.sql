@@ -86,3 +86,25 @@ CREATE TABLE IF NOT EXISTS settings (
     key    TEXT PRIMARY KEY,
     value  TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS project_runtime (
+    project_id INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL,
+    draft TEXT NOT NULL,
+    applied TEXT NOT NULL,
+    pending TEXT NOT NULL
+);
+
+-- Reserve both the requested and the currently served hosts until rollout succeeds.
+CREATE TABLE IF NOT EXISTS runtime_hosts (
+    host TEXT PRIMARY KEY COLLATE NOCASE,
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE
+);
+
+
+CREATE TABLE IF NOT EXISTS env_changes (
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    key        TEXT NOT NULL,
+    original   TEXT,
+    PRIMARY KEY (project_id, key)
+);

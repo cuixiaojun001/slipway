@@ -1,39 +1,40 @@
 import { useState } from "react";
+import { tr, errorText } from "../i18n";
 import { api, type GitHubStatus } from "../api";
-import { AppShell, Crumb, ErrorNote, Icon, usePolling } from "../components/ui";
+import { ErrorNote, Icon, usePolling } from "../components/ui";
 
 export function GitHubSettings() {
   const status = usePolling(() => api.githubStatus(), [], 30000);
   const s = status.data;
   const params = new URLSearchParams(window.location.search);
-  const [notice, setNotice] = useState<string | null>(params.get("connected") ? "GitHub App connected. Pick the repositories it may deploy below." : null);
-  const [error, setError] = useState<string | null>(params.get("error") ? `GitHub setup failed: ${params.get("error")}` : null);
+  const [notice, setNotice] = useState<string | null>(params.get("connected") ? tr("GitHub App connected. Pick the repositories it may deploy below.") : null);
+  const [error, setError] = useState<string | null>(params.get("error") ? tr("GitHub setup failed: {error}", { error: params.get("error") ?? "" }) : null);
 
   return (
-    <AppShell breadcrumb={<Crumb items={[{ label: "GitHub" }]} />}>
+    <>
       <div className="section-head">
         <div>
           <h1>GitHub</h1>
-          <p className="muted">Connect a GitHub App to deploy private repositories and to redeploy on every push.</p>
+          <p className="muted">{tr("Connect a GitHub App to deploy private repositories and to redeploy on every push.")}</p>
         </div>
         {s?.configured && s.installUrl && (
           <div className="head-actions">
-            <a className="btn btn-primary" href={s.installUrl} target="_blank" rel="noreferrer"><Icon.github size={14} /> Install on more repositories</a>
-            <button className="btn btn-ghost" onClick={async () => { if (!confirm("Forget the connected GitHub App? Linked repositories stop deploying on push.")) return; await api.githubDisconnect(); window.location.href = "/settings/github"; }}>Disconnect</button>
+            <a className="btn btn-primary" href={s.installUrl} target="_blank" rel="noreferrer"><Icon.github size={14} /> {tr("Install on more repositories")}</a>
+            <button className="btn btn-ghost" onClick={async () => { if (!confirm(tr("Forget the connected GitHub App? Linked repositories stop deploying on push."))) return; await api.githubDisconnect(); window.location.href = "/settings/github"; }}>{tr("Disconnect")}</button>
           </div>
         )}
       </div>
       <ErrorNote error={status.error} />
       {notice && <div className="alert alert-info">{notice}</div>}
-      {error && <div className="alert alert-error">{error}</div>}
+      {error && <div className="alert alert-error">{errorText(error)}</div>}
 
-      {!s && <p className="muted">Checking configuration…</p>}
+      {!s && <p className="muted">{tr("Checking configuration…")}</p>}
 
       {s && !s.configured && (
         <div className="stack">
           {s.publicUrl?.startsWith("http://") && (
             <div className="alert alert-info">
-              This server reaches the internet at <span className="mono">{s.publicUrl}</span>, which is not public https. GitHub only accepts an https public address for the app callback and for push events, so the one-click setup works once Slipway runs on a server with a domain (the installer configures that automatically) or once <span className="mono">SLIPWAY_PUBLIC_API_URL</span> points at an https tunnel.
+              {tr("Deploying on push requires a public HTTPS URL. To use a tunnel, set SLIPWAY_PUBLIC_API_URL to its HTTPS address. The current address is {url}.", { url: s.publicUrl })}
             </div>
           )}
           <CreateAppCard />
@@ -45,21 +46,21 @@ export function GitHubSettings() {
           <div className="card">
             <div className="card-head">
               <div>
-                <h3>{s.appName ? `${s.appName} connected` : "App connected"}</h3>
-                <p className="muted">Pushes to linked repositories with deploy-on-push redeploy automatically.</p>
+                <h3>{s.appName ? tr("{app} connected", { app: s.appName }) : tr("App connected")}</h3>
+                <p className="muted">{tr("Pushes to linked repositories with deploy-on-push redeploy automatically.")}</p>
               </div>
             </div>
             <div className="card-body">
               <div className="kv-list">
-                <div><span>Webhook URL</span><span className="mono">{s.webhookUrl}</span></div>
-                <div><span>Install URL</span><span><a className="link mono" href={s.installUrl} target="_blank" rel="noreferrer">{s.installUrl}</a></span></div>
+                <div><span>{tr("Webhook URL")}</span><span className="mono">{s.webhookUrl}</span></div>
+                <div><span>{tr("Install URL")}</span><span><a className="link mono" href={s.installUrl} target="_blank" rel="noreferrer">{s.installUrl}</a></span></div>
               </div>
             </div>
           </div>
 
           {s.installations.length === 0 && (
             <div className="card empty small">
-              <p className="muted">The app is configured but not installed on any account yet. Open the install URL to grant access to your repositories.</p>
+              <p className="muted">{tr("The app is configured but not installed on any account yet. Open the install URL to grant access to your repositories.")}</p>
             </div>
           )}
 
@@ -68,7 +69,7 @@ export function GitHubSettings() {
               <div className="card-head">
                 <div>
                   <h3>{inst.account}</h3>
-                  <p className="muted">{inst.repositories.length} accessible repository{inst.repositories.length === 1 ? "" : "s"}</p>
+                  <p className="muted">{tr("Accessible repositories: {count}", { count: inst.repositories.length })}</p>
                 </div>
               </div>
               <div className="card-body">
@@ -77,7 +78,7 @@ export function GitHubSettings() {
                     {inst.repositories.map((r) => (
                       <tr key={r.fullName}>
                         <td className="mono">{r.fullName}</td>
-                        <td className="muted">{r.private ? "private" : "public"} · default branch {r.defaultBranch}</td>
+                        <td className="muted">{r.private ? tr("private") : tr("public")} {tr("· default branch")} {r.defaultBranch}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -87,7 +88,7 @@ export function GitHubSettings() {
           ))}
         </div>
       )}
-    </AppShell>
+    </>
   );
 }
 
@@ -122,18 +123,18 @@ function CreateAppCard() {
     <div className="card">
       <div className="card-head">
         <div>
-          <h3>Connect GitHub in one click</h3>
-          <p className="muted">Slipway prepares a GitHub App with exactly the permissions it needs (read repository contents, push events) and the webhook pointing at this server. You confirm on GitHub, pick repositories, done. No copying of keys or IDs.</p>
+          <h3>{tr("Connect GitHub in one click")}</h3>
+          <p className="muted">{tr("Slipway requests read access to repository contents and push events, and sets up the webhook. Confirm on GitHub and choose repositories.")}</p>
         </div>
       </div>
       <div className="card-body">
         <label className="field">
-          <span>App name <span className="muted">(must be unique on GitHub; editable on the next page)</span></span>
+          <span>{tr("App name")} <span className="muted">{tr("(must be unique on GitHub, editable on the next page)")}</span></span>
           <input value={name} onChange={(e) => setName(e.target.value)} placeholder="slipway-yourname" />
         </label>
-        {error && <div className="alert alert-error">{error}</div>}
-        <button className="btn btn-primary" onClick={start} disabled={busy}><Icon.github size={14} /> {busy ? "Preparing…" : "Create GitHub App"}</button>
-        <p className="muted" style={{ marginTop: 14 }}>The app is yours: it belongs to your GitHub account and only this server uses it. <a className="link" href="https://docs.github.com/apps/sharing-github-apps/registering-a-github-app/registering-a-github-app-via-a-manifest" target="_blank" rel="noreferrer">How this works ↗</a></p>
+        {error && <div className="alert alert-error">{errorText(error)}</div>}
+        <button className="btn btn-primary" onClick={start} disabled={busy}><Icon.github size={14} /> {busy ? tr("Preparing…") : tr("Create GitHub App")}</button>
+        <p className="muted" style={{ marginTop: 14 }}>{tr("This app belongs to your GitHub account and is used only by this server.")} <a className="link" href="https://docs.github.com/apps/sharing-github-apps/registering-a-github-app/registering-a-github-app-via-a-manifest" target="_blank" rel="noreferrer">{tr("How this works ↗")}</a></p>
       </div>
     </div>
   );

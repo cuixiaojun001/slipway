@@ -1,75 +1,104 @@
 import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { api, clearToken, getToken, navigate, setToken } from "./api";
-import { AppShell, Crumb, ErrorNote } from "./components/ui";
-import { Dashboard } from "./pages/Dashboard";
-import { ProjectPage } from "./pages/ProjectPage";
-import { GitHubSettings } from "./pages/GitHubSettings";
-import { AccountLogin, DeviceAuthorize, Setup, Team, Tokens, useAuth } from "./pages/Account";
 import "./styles.css";
-
-type Route =
-  | { page: "home" }
-  | { page: "github" }
-  | { page: "tokens" }
-  | { page: "team" }
-  | { page: "device" }
-  | { page: "login" }
-  | { page: "project"; name: string; deployment?: string };
-
-function parseRoute(): Route {
-  const path = window.location.pathname.replace(/\/+$/, "");
-  const match = path.match(/^\/p\/([^/]+)$/);
-  if (match) {
-    return { page: "project", name: decodeURIComponent(match[1]), deployment: new URLSearchParams(window.location.search).get("deployment") ?? undefined };
-  }
-  switch (path) {
-    case "/settings/github": return { page: "github" };
-    case "/settings/tokens": return { page: "tokens" };
-    case "/settings/team": return { page: "team" };
-    case "/device": return { page: "device" };
-    case "/login": return { page: "login" };
-  }
-  return { page: "home" };
-}
+import { tr, errorText, useLanguage } from "./i18n";
+import { api, clearToken, getToken, navigate, setToken, type AuthStatus } from "./api";
+import { ErrorNote, LoginLayout, usePolling } from "./components/ui";
+import { AppShell } from "./components/AppShell";
+import { Dashboard } from "./pages/Dashboard";
+import { NewProject } from "./pages/NewProject";
+import { ProjectPage } from "./pages/ProjectPage";
+import { WorkspaceSettings } from "./pages/WorkspaceSettings";
+import { AccountLogin, Setup, useAuth } from "./pages/Account";
+import { parseRoute } from "./routes";
 
 function App() {
-  const [route, setRoute] = useState<Route>(parseRoute());
+  const language = useLanguage();
+  useEffect(() => {
+    document.documentElement.lang = language;
+  }, [language]);
   const status = useAuth();
   const [authed, setAuthed] = useState(getToken() !== "");
+
+  useEffect(() => {
+    const unauthorized = () => {
+      if (status?.login && status.user) location.assign("/login");
+      else setAuthed(false);
+    };
+    window.addEventListener("slipway:unauthorized", unauthorized);
+    return () => window.removeEventListener("slipway:unauthorized", unauthorized);
+  }, [status]);
+
+  if (!status) return null;
+  if (status.login) {
+    if (status.needsSetup) return <Setup />;
+    if (!status.user) return <AccountLogin status={status} />;
+  } else if (!authed) {
+    return <TokenLogin onDone={() => setAuthed(true)} />;
+  }
+  return <Console user={status.user} />;
+}
+
+function Console({ user }: { user: AuthStatus["user"] }) {
+  const [route, setRoute] = useState(() => parseRoute());
+  const projectName = route.page === "project" ? route.name : "";
+  const all = usePolling(api.projects, [projectName], 8000);
+  const projects = all.data ?? [];
+  const workspaceKey = "slipway.workspace." + (user?.email ?? "");
+  const [chosen, setChosen] = useState(() => {
+    try {
+      return !!user && localStorage.getItem(workspaceKey) === "personal";
+    } catch {
+      return false;
+    }
+  });
+  const current = projects.find((p) => p.name === projectName);
+  const personal = current?.personal ?? chosen;
+  const visible = projects.filter((p) => !!p.personal === personal);
 
   useEffect(() => {
     const update = () => setRoute(parseRoute());
     window.addEventListener("popstate", update);
     return () => window.removeEventListener("popstate", update);
   }, []);
-
   useEffect(() => {
-    const unauthorized = () => setAuthed(false);
-    window.addEventListener("slipway:unauthorized", unauthorized);
-    return () => window.removeEventListener("slipway:unauthorized", unauthorized);
-  }, []);
+    if (current) setChosen(current.personal);
+  }, [current?.personal]);
+  useEffect(() => {
+    try {
+      localStorage.setItem(workspaceKey, chosen ? "personal" : "team");
+    } catch {
+      /* Preferences stay in memory. */
+    }
+  }, [workspaceKey, chosen]);
 
-  if (!status) return null;
-
-  if (status.login) {
-    api.setAccountMode();
-    if (status.needsSetup) return <Setup />;
-    if (!status.user) return <AccountLogin status={status} />;
-    const me = status.user;
-    if (route.page === "device") return <DeviceAuthorize email={me.email} />;
-    if (route.page === "tokens") return <Tokens email={me.email} />;
-    if (route.page === "team") return me.admin ? <Team me={me.email} /> : <AppShell breadcrumb={<Crumb items={[{ label: "Team" }]} />}><ErrorNote error="Only administrators can manage accounts." /></AppShell>;
-    if (route.page === "project") return <ProjectPage key={route.name + (route.deployment ?? "")} name={route.name} initialDeployment={route.deployment} />;
-    if (route.page === "github") return <GitHubSettings />;
-    return <Dashboard />;
-  }
-
-  // Token mode: the installation has no accounts configured.
-  if (!authed) return <TokenLogin onDone={() => setAuthed(true)} />;
-  if (route.page === "project") return <ProjectPage key={route.name + (route.deployment ?? "")} name={route.name} initialDeployment={route.deployment} />;
-  if (route.page === "github") return <GitHubSettings />;
-  return <Dashboard />;
+  return (
+    <AppShell
+      route={route}
+      user={user}
+      projects={visible}
+      personal={personal}
+      changeWorkspace={(value) => {
+        setChosen(value);
+        navigate("/");
+      }}
+    >
+      <ErrorNote error={all.error} />
+      {route.page === "project" ? (
+        <ProjectPage key={route.name} route={route} />
+      ) : !all.data && !all.error ? (
+        <p role="status" className="muted">
+          {tr("Loading…")}
+        </p>
+      ) : route.page === "projects" ? (
+        all.data && <Dashboard key={String(personal)} projects={visible} />
+      ) : route.page === "new" ? (
+        <NewProject mode={route.mode} personal={personal} projects={projects} />
+      ) : (
+        <WorkspaceSettings key={route.page} page={route.page} user={user} projects={visible} personal={personal} />
+      )}
+    </AppShell>
+  );
 }
 
 function TokenLogin({ onDone }: { onDone: () => void }) {
@@ -84,8 +113,15 @@ function TokenLogin({ onDone }: { onDone: () => void }) {
     setToken(token);
     api.setTokenMode();
     try {
-      const res = await fetch(`${import.meta.env.VITE_API_URL ?? ""}/projects`, { headers: { Authorization: `Bearer ${token}` } });
-      if (!res.ok) throw new Error(res.status === 401 ? "That token was rejected." : `The server answered ${res.status}.`);
+      const res = await fetch(`${import.meta.env.VITE_API_URL ?? ""}/projects`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok)
+        throw new Error(
+          res.status === 401
+            ? tr("That token was rejected.")
+            : tr("The server answered {status}.", { status: res.status }),
+        );
       onDone();
     } catch (err) {
       clearToken();
@@ -96,19 +132,29 @@ function TokenLogin({ onDone }: { onDone: () => void }) {
   }
 
   return (
-    <div className="login">
-      <div className="login-panel">
-        <div className="brand login-brand"><span className="brand-mark" /><span>Slipway</span></div>
-        <h1>Ship your AI-coded apps</h1>
-        <p className="muted">Sign in with the automation token this server was installed with.</p>
-        <form className="card login-card" onSubmit={submit}>
-          <label className="field"><span>Token</span><input autoFocus type="password" value={token} onChange={(e) => setLocal(e.target.value)} placeholder="Paste your token" /></label>
-          {error && <div className="alert alert-error">{error}</div>}
-          <button className="btn btn-primary btn-block" disabled={busy || token.length < 8}>{busy ? "Checking…" : "Continue"}</button>
-        </form>
-      </div>
-      <div className="login-aside" />
-    </div>
+    <LoginLayout title={tr("Log in to Slipway")}>
+      <p className="muted">{tr("Use the automation token configured for this server.")}</p>
+      <form onSubmit={submit}>
+        <label className="field">
+          {tr("Token")}
+          <input
+            autoFocus
+            type="password"
+            value={token}
+            onChange={(e) => setLocal(e.target.value)}
+            placeholder={tr("Paste your token")}
+          />
+        </label>
+        {error && (
+          <div role="alert" className="alert alert-error">
+            {errorText(error)}
+          </div>
+        )}
+        <button className="btn btn-primary" disabled={busy || token.length < 8}>
+          {busy ? tr("Checking…") : tr("Continue")}
+        </button>
+      </form>
+    </LoginLayout>
   );
 }
 

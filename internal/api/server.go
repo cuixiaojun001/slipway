@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -95,16 +96,23 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /projects/{name}", s.auth(s.handleGetProject))
 	mux.HandleFunc("POST /projects/{name}/deploy", s.auth(s.handleDeploy))
 	mux.HandleFunc("POST /projects/{name}/db", s.auth(s.handleCreateDB))
+	mux.HandleFunc("POST /projects/{name}/redeploy", s.auth(s.handleRollback))
 	mux.HandleFunc("POST /projects/{name}/rollback", s.auth(s.handleRollback))
 	mux.HandleFunc("GET /projects/{name}/members", s.auth(s.handleListMembers))
 	mux.HandleFunc("POST /projects/{name}/members", s.auth(s.handleAddMember))
 	mux.HandleFunc("PATCH /projects/{name}/members/{email}", s.auth(s.handleUpdateMember))
 	mux.HandleFunc("DELETE /projects/{name}/members/{email}", s.auth(s.handleRemoveMember))
 	mux.HandleFunc("DELETE /projects/{name}", s.auth(s.handleDeleteProject))
+	mux.HandleFunc("GET /projects/{name}/runtime", s.auth(s.handleRuntime))
+	mux.HandleFunc("PUT /projects/{name}/runtime", s.auth(s.handleRuntime))
+	mux.HandleFunc("DELETE /projects/{name}/runtime-changes", s.auth(s.handleRuntime))
 	mux.HandleFunc("GET /projects/{name}/env", s.auth(s.handleListEnv))
+	mux.HandleFunc("PATCH /projects/{name}/env/{key}", s.auth(s.handleSetEnv))
+	mux.HandleFunc("DELETE /projects/{name}/env-changes", s.auth(s.handleDiscardEnv))
 	mux.HandleFunc("PUT /projects/{name}/env/{key}", s.auth(s.handleSetEnv))
 	mux.HandleFunc("DELETE /projects/{name}/env/{key}", s.auth(s.handleDeleteEnv))
 	mux.HandleFunc("GET /projects/{name}/deployments", s.auth(s.handleListDeployments))
+	mux.HandleFunc("GET /projects/{name}/runtime-logs", s.auth(s.handleRuntimeLogs))
 	mux.HandleFunc("GET /auth/status", s.handleAuthStatus)
 	mux.HandleFunc("GET /auth/login", s.handleLogin)
 	mux.HandleFunc("GET /auth/callback", s.handleLoginCallback)
@@ -178,15 +186,27 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+type deploymentUsage struct {
+	Deployments int   `json:"deployments"`
+	Succeeded   int   `json:"succeeded"`
+	Failed      int   `json:"failed"`
+	Seconds     int64 `json:"seconds"`
+}
+
 type projectView struct {
-	ID        int64  `json:"id"`
-	Name      string `json:"name"`
-	Host      string `json:"host"`
-	URL       string `json:"url"`
-	Status    string `json:"status"`
-	TLS       bool   `json:"tls"`
-	HasDB     bool   `json:"hasDatabase"`
-	CreatedAt string `json:"createdAt"`
+	Usage          deploymentUsage `json:"usage"`
+	PendingRuntime []string        `json:"pendingRuntime,omitempty"`
+	Personal       bool            `json:"personal"`
+	GitURL         string          `json:"gitUrl,omitempty"`
+	PendingEnv     []string        `json:"pendingEnv,omitempty"`
+	ID             int64           `json:"id"`
+	Name           string          `json:"name"`
+	Host           string          `json:"host"`
+	URL            string          `json:"url"`
+	Status         string          `json:"status"`
+	TLS            bool            `json:"tls"`
+	HasDB          bool            `json:"hasDatabase"`
+	CreatedAt      string          `json:"createdAt"`
 	// Facts about the newest deployment, so lists can show them without extra requests.
 	Framework  string `json:"framework,omitempty"`
 	DeployedAt string `json:"deployedAt,omitempty"`
@@ -213,7 +233,16 @@ func (s *Server) projectViewFor(r *http.Request, p *store.Project) (projectView,
 		return v, err
 	}
 	v.Role = s.projectRole(r, p)
-	return v, nil
+	if id := s.identity(r); id != nil && id.Email != "" {
+		v.Personal = p.PersonalOwner == id.Email
+	}
+	if v.Role == ProjectRoleAdmin {
+		v.PendingEnv, err = s.store.PendingEnv(r.Context(), p.ID)
+		if err == nil {
+			v.PendingRuntime, err = s.store.PendingRuntime(r.Context(), p.ID)
+		}
+	}
+	return v, err
 }
 
 func (s *Server) projectView(ctx context.Context, p *store.Project) (projectView, error) {
@@ -235,8 +264,28 @@ func (s *Server) projectView(ctx context.Context, p *store.Project) (projectView
 		Branch:     p.Branch,
 		AutoDeploy: p.AutoDeploy,
 	}
+	// Count the whole window, independently of the recent activity feed's limit.
+	since := time.Now().Add(-30 * 24 * time.Hour)
+	var duration time.Duration
+	for _, d := range ds {
+		if d.CreatedAt.Before(since) {
+			continue
+		}
+		v.Usage.Deployments++
+		switch d.Status {
+		case store.StatusRunning:
+			v.Usage.Succeeded++
+		case store.StatusFailed:
+			v.Usage.Failed++
+		}
+		if d.FinishedAt.After(d.CreatedAt) {
+			duration += d.FinishedAt.Sub(d.CreatedAt)
+		}
+	}
+	v.Usage.Seconds = int64(duration / time.Second)
 	if len(ds) > 0 {
 		v.Framework = ds[0].Framework
+		v.GitURL = ds[0].GitURL
 		v.DeployedAt = ds[0].CreatedAt.UTC().Format(time.RFC3339)
 	}
 	if d, err := s.store.GetDomain(ctx, p.ID); err == nil {
@@ -274,7 +323,8 @@ func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Name string `json:"name"`
+		Name     string `json:"name"`
+		Personal bool   `json:"personal"`
 	}
 	if err := decodeJSON(w, r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "%v", err)
@@ -284,6 +334,14 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "%v", err)
 		return
 	}
+	// The installer publishes these hosts alongside the project ingress.
+	if u, err := url.Parse(s.cfg.PublicURL); err == nil && u.Hostname() != "" {
+		host := req.Name + "." + s.cfg.BaseDomain
+		if req.Name == "api" || req.Name == "dex" || req.Name == "slipway" || strings.EqualFold(host, u.Hostname()) {
+			writeErr(w, http.StatusBadRequest, "This domain is reserved by the platform.")
+			return
+		}
+	}
 	if _, err := s.store.GetProject(r.Context(), req.Name); err == nil {
 		writeErr(w, http.StatusConflict, "project %q already exists", req.Name)
 		return
@@ -291,7 +349,16 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "%v", err)
 		return
 	}
-	p, err := s.store.CreateProject(r.Context(), req.Name)
+	var owner string
+	if req.Personal {
+		id := s.identity(r)
+		if id == nil || id.Email == "automation" || id.Email == "" {
+			writeErr(w, http.StatusForbidden, "sign in to use a personal workspace")
+			return
+		}
+		owner = id.Email
+	}
+	p, err := s.store.CreateProjectInWorkspace(r.Context(), req.Name, owner)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "create project: %v", err)
 		return
@@ -460,6 +527,7 @@ func (s *Server) runPipeline(project *store.Project, d *store.Deployment, dir st
 		return
 	}
 	s.store.SetDeploymentImage(ctx, d.ID, image)
+	s.markEnvApplied(ctx, project.ID, logs)
 	s.store.SetDeploymentStatus(ctx, d.ID, store.StatusRunning, "")
 	logs.Printf("live at http://%s", s.hostFor(project))
 }
@@ -582,7 +650,7 @@ func (s *Server) lookupDeployment(w http.ResponseWriter, r *http.Request) (*stor
 		return nil, false
 	}
 	d, err := s.store.GetDeployment(r.Context(), id)
-	if errors.Is(err, store.ErrNotFound) {
+	if errors.Is(err, store.ErrNotFound) || (err == nil && !s.canSeeProjectID(r, d.ProjectID)) {
 		writeErr(w, http.StatusNotFound, "deployment %d not found", id)
 		return nil, false
 	}
@@ -606,9 +674,8 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	buf := s.logBuffer(d.ID)
 	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -616,6 +683,18 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// After a restart there is no in-memory replay or producer to wait for.
+	s.mu.Lock()
+	buf, active := s.logs[d.ID], s.inflight[d.ProjectID]
+	s.mu.Unlock()
+	const end = "event: end\ndata: \n\n"
+	if buf == nil {
+		if !active || d.Status == store.StatusRunning || d.Status == store.StatusFailed {
+			fmt.Fprint(w, end)
+			return
+		}
+		buf = s.logBuffer(d.ID)
+	}
 	ch, cancel := buf.Subscribe()
 	defer cancel()
 	for {
@@ -625,7 +704,7 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 		case line, ok := <-ch:
 			if !ok {
 				if buf.Done() {
-					fmt.Fprint(w, "event: end\ndata: \n\n")
+					fmt.Fprint(w, end)
 					flusher.Flush()
 				}
 				return

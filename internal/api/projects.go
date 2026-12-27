@@ -2,8 +2,10 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/cuixiaojun001/slipway/internal/detect"
@@ -12,12 +14,13 @@ import (
 
 // RollbackRequest re-applies a previously built image for a project.
 type RollbackRequest struct {
-	Project       *store.Project
-	DeploymentID  int64
-	Image         string
-	Port          int
-	Logs          *LogBuffer
-	MarkDeploying func()
+	PreservePending bool
+	Project         *store.Project
+	DeploymentID    int64
+	Image           string
+	Port            int
+	Logs            *LogBuffer
+	MarkDeploying   func()
 }
 
 // Rollbacker is implemented by deployers that can roll a project back to an existing image.
@@ -53,10 +56,11 @@ func (s *Server) handleListEnv(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "%v", err)
 		return
 	}
+	admin := s.projectRole(r, project) == ProjectRoleAdmin
 	out := make([]envView, 0, len(bindings))
 	for _, b := range bindings {
 		v := envView{Key: b.Key, Source: b.Source}
-		if b.Source == store.BindingLiteral {
+		if admin && b.Source == store.BindingLiteral {
 			v.Value = b.Value
 		}
 		out = append(out, v)
@@ -65,39 +69,78 @@ func (s *Server) handleListEnv(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSetEnv(w http.ResponseWriter, r *http.Request) {
-	project, ok := s.lookupProjectFor(w, r, ProjectRoleAdmin)
+	s.editEnv(w, r, false)
+}
+func (s *Server) handleDeleteEnv(w http.ResponseWriter, r *http.Request) {
+	s.editEnv(w, r, true)
+}
+func (s *Server) editEnv(w http.ResponseWriter, r *http.Request, remove bool) {
+	p, ok := s.lookupProjectFor(w, r, ProjectRoleAdmin)
 	if !ok {
 		return
 	}
-	key := r.PathValue("key")
-	if !envKeyPattern.MatchString(key) {
+	previous := r.PathValue("key")
+	key := previous
+	var value *string
+	if !remove {
+		var req struct {
+			Key   string `json:"key"`
+			Value string `json:"value"`
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+		if err := decodeJSON(w, r, &req); err != nil {
+			writeErr(w, http.StatusBadRequest, "%v", err)
+			return
+		}
+		if r.Method == http.MethodPatch {
+			key = req.Key
+		}
+		value = &req.Value
+	}
+	if !envKeyPattern.MatchString(key) || !envKeyPattern.MatchString(previous) {
 		writeErr(w, http.StatusBadRequest, "invalid variable name %q", key)
 		return
 	}
-	var req struct {
-		Value string `json:"value"`
-	}
-	if err := decodeJSON(w, r, &req); err != nil {
-		writeErr(w, http.StatusBadRequest, "%v", err)
+	if !s.beginDeploy(p.ID) {
+		writeErr(w, http.StatusConflict, "wait for the current deployment to finish")
 		return
 	}
-	if err := s.store.SetEnvBinding(r.Context(), project.ID, key, store.BindingLiteral, req.Value); err != nil {
+	defer s.endDeploy(p.ID)
+	if err := s.store.EditLiteral(r.Context(), p.ID, previous, key, value); err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, store.ErrManagedEnv) || errors.Is(err, store.ErrEnvConflict) {
+			status = http.StatusConflict
+		}
+		if errors.Is(err, store.ErrNotFound) {
+			status = http.StatusNotFound
+		}
+		writeErr(w, status, "%v", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleDiscardEnv(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.lookupProjectFor(w, r, ProjectRoleAdmin)
+	if !ok {
+		return
+	}
+	if !s.beginDeploy(p.ID) {
+		writeErr(w, http.StatusConflict, "wait for the current deployment to finish")
+		return
+	}
+	defer s.endDeploy(p.ID)
+	if err := s.store.CompleteEnvChanges(r.Context(), p.ID, true); err != nil {
 		writeErr(w, http.StatusInternalServerError, "%v", err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) handleDeleteEnv(w http.ResponseWriter, r *http.Request) {
-	project, ok := s.lookupProjectFor(w, r, ProjectRoleAdmin)
-	if !ok {
-		return
+func (s *Server) markEnvApplied(ctx context.Context, projectID int64, logs *LogBuffer) {
+	if err := s.store.CompleteEnvChanges(ctx, projectID, false); err != nil {
+		logs.Printf("could not clear pending environment changes: %v", err)
 	}
-	if err := s.store.DeleteEnvBinding(r.Context(), project.ID, r.PathValue("key")); err != nil {
-		writeErr(w, http.StatusInternalServerError, "%v", err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
 }
 
 // handleRollback starts a new deployment of an earlier image; without a target it picks
@@ -126,7 +169,21 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "%v", err)
 		return
 	}
+	redeploy := strings.HasSuffix(r.URL.Path, "/redeploy")
 	target := pickRollbackTarget(ds, req.ToDeploymentID)
+	if redeploy {
+		var live int64
+		for _, d := range ds {
+			if d.Status == store.StatusRunning && d.Image != "" {
+				live = d.ID
+				break
+			}
+		}
+		if live == 0 || target == nil || target.ID != live || req.ToDeploymentID != live {
+			writeErr(w, http.StatusConflict, "the current deployment has changed")
+			return
+		}
+	}
 	if target == nil {
 		writeErr(w, http.StatusUnprocessableEntity, "no earlier running deployment to roll back to")
 		return
@@ -156,7 +213,11 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	logs := s.logBuffer(d.ID)
-	logs.Printf("rolling back to deployment %d (%s)", target.ID, target.Image)
+	if redeploy {
+		logs.Printf("redeploying version %d (%s)", target.ID, target.Image)
+	} else {
+		logs.Printf("rolling back to deployment %d (%s)", target.ID, target.Image)
+	}
 
 	go func() {
 		defer s.endDeploy(project.ID)
@@ -164,17 +225,21 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 		defer cancel()
 		err := rb.Rollback(ctx, RollbackRequest{
-			Project:       project,
-			DeploymentID:  d.ID,
-			Image:         target.Image,
-			Port:          port,
-			Logs:          logs,
-			MarkDeploying: func() { s.store.SetDeploymentStatus(ctx, d.ID, store.StatusDeploying, "") },
+			PreservePending: !redeploy,
+			Project:         project,
+			DeploymentID:    d.ID,
+			Image:           target.Image,
+			Port:            port,
+			Logs:            logs,
+			MarkDeploying:   func() { s.store.SetDeploymentStatus(ctx, d.ID, store.StatusDeploying, "") },
 		})
 		if err != nil {
 			logs.Printf("failed: %v", err)
 			s.store.SetDeploymentStatus(ctx, d.ID, store.StatusFailed, summarize(err))
 			return
+		}
+		if redeploy {
+			s.markEnvApplied(ctx, project.ID, logs)
 		}
 		s.store.SetDeploymentStatus(ctx, d.ID, store.StatusRunning, "")
 		logs.Printf("live at %s", s.urlFor(project))

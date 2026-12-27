@@ -1,412 +1,441 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { api, navigate, streamLogs, type Deployment, type EnvVar, type GitHubStatus, type Project } from "../api";
-import { AppShell, Card, Crumb, DeployModal, ErrorNote, Icon, ProjectNav, StatusBadge, StatusIcon, duration, relativeTime, usePolling, type Section } from "../components/ui";
+import { useEffect, useState } from "react";
+import {
+  ArrowLeft,
+  BarChart3,
+  Blocks,
+  ChevronRight,
+  Clock,
+  Copy,
+  Cpu,
+  Database,
+  FileCode2,
+  FileText,
+  GitBranch,
+  HardDrive,
+  LockKeyhole,
+  RefreshCw,
+  Rocket,
+  Settings,
+  Trash2,
+} from "lucide-react";
+import { tr } from "../i18n";
+import { api, navigate, type Deployment, type Project } from "../api";
+import { projectPath, tabs, settings, type ProjectRoute, type Section, type Setting } from "../routes";
+import { runtimeApi } from "../runtime";
+import { Card, DeployModal, ErrorNote, Icon, StatusIcon, statusLabel, usePolling } from "../components/ui";
+import { Dialog } from "../components/Dialog";
+import { ProjectIcon, RepoLink, repoIdentity } from "../components/ProjectIdentity";
+import { DeploymentViews } from "./DeploymentViews";
+import { Environment } from "./Environment";
+import { RuntimeSettings } from "./RuntimeSettings";
+import { DeleteForm, GitSection } from "./ProjectActions";
+import { Usage } from "./WorkspaceSettings";
+import "./project.css";
 
-export function ProjectPage({ name, initialDeployment }: { name: string; initialDeployment?: string }) {
-  const project = usePolling(() => api.project(name), [name], 4000);
+type Action = "deploy" | "review" | "discard" | "upload" | "database" | "rollback";
+
+export function ProjectPage({ route }: { route: ProjectRoute }) {
+  const { name, section, setting, deployment } = route;
+  const project = usePolling(() => api.project(name), [name], 5000);
   const deployments = usePolling(() => api.deployments(name), [name], 4000);
-  const [section, setSection] = useState<Section>("overview");
-  const [selected, setSelected] = useState<number | null>(initialDeployment ? Number(initialDeployment) : null);
-  const [deploying, setDeploying] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
-
+  const [action, setAction] = useState<Action>();
+  const [target, setTarget] = useState<number>();
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState<unknown>(null);
+  const [working, setWorking] = useState(false);
+  const [reset, setReset] = useState(0);
   const p = project.data;
   const ds = deployments.data ?? [];
-  const latest = ds[0];
-  const latestRunning = ds.find((d) => d.status === "running");
-  const activeDeployment = selected ?? latest?.id ?? null;
-
-  const refresh = () => { project.reload(); deployments.reload(); };
+  const live = ds.find((d) => d.status === "running" && d.image);
   const busy = ds.some((d) => d.status === "building" || d.status === "deploying");
-
-  useEffect(() => {
-    if (!busy) return;
-    const t = setTimeout(refresh, 3000);
-    return () => clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [deployments.data]);
-
-  useEffect(() => {
-    if (initialDeployment) {
-      setSelected(Number(initialDeployment));
-      setSection("logs");
-    }
-  }, [initialDeployment]);
-
-  const showLogs = (id: number) => { setSelected(id); setSection("logs"); };
-  const onDeployed = useCallback((_: string, d: Deployment) => {
-    setDeploying(false); setSelected(d.id); setSection("logs"); refresh();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  async function act(fn: () => Promise<unknown>, done: string) {
-    setActionError(null);
-    try { await fn(); setNotice(done); refresh(); } catch (e) { setActionError(e instanceof Error ? e.message : String(e)); }
+  const pending = [...(p?.pendingRuntime ?? []), ...(p?.pendingEnv || []).map((key) => tr("Variables") + " · " + key)];
+  const admin = p?.role === "admin";
+  const refresh = () => {
+    project.reload();
+    deployments.reload();
+  };
+  const changed = (msg: string) => {
+    setNotice(msg);
+    setError(null);
+    refresh();
+  };
+  const close = () => {
+    setAction(undefined);
+    setError(null);
+  };
+  const start = (mode: Action, id?: number) => {
+    setError(null);
+    setNotice("");
+    setTarget(id);
+    setAction(mode);
+  };
+  const deploy = () => (live ? start("deploy", live.id) : start("upload"));
+  function deployed(_: string, d: Deployment) {
+    close();
+    refresh();
+    navigate(projectPath(name, "deployments") + "/" + d.id);
   }
 
-  if (project.error) {
-    return (
-      <AppShell breadcrumb={<Crumb items={[{ label: "Projects", onClick: () => navigate("/") }, { label: name }]} />}>
-        <ErrorNote error={project.error} />
-        <button className="btn btn-ghost" onClick={() => navigate("/")}>← Back to projects</button>
-      </AppShell>
+  useEffect(() => {
+    close();
+    setNotice("");
+  }, [route]);
+  useEffect(() => {
+    if (!notice) return;
+    const timeout = window.setTimeout(() => setNotice(""), 3500);
+    return () => clearTimeout(timeout);
+  }, [notice]);
+
+  async function confirmAction() {
+    if (working || !p) return;
+    setWorking(true);
+    setError(null);
+    try {
+      if (action === "rollback" && target) deployed(name, await api.rollback(name, target));
+      else if (action === "deploy" && target) deployed(name, await api.redeploy(name, target));
+      else if (action === "database") {
+        await api.createDatabase(name);
+        close();
+        changed(tr("Database created. Redeploy to connect."));
+      } else if (action === "discard") {
+        if (p.pendingRuntime?.length) await runtimeApi.discard(name);
+        if (p.pendingEnv?.length) await api.discardEnv(name);
+        close();
+        changed(tr("Changes discarded."));
+      }
+    } catch (err) {
+      setError(err);
+    } finally {
+      if (action === "discard") {
+        setReset((n) => n + 1);
+        refresh();
+      }
+      setWorking(false);
+    }
+  }
+
+  if (!p || !deployments.data) {
+    const problem = project.error || deployments.error;
+    return problem ? (
+      <>
+        <ErrorNote error={problem} />
+        <a href="/">{tr("← Back to projects")}</a>
+      </>
+    ) : (
+      <p role="status">{tr("Loading…")}</p>
     );
   }
 
+  const deployText = pending.length ? tr("Deploy changes") : live ? tr("Redeploy") : tr("Deploy");
+  const currentAction =
+    action && action !== "upload"
+      ? {
+          deploy: deployText,
+          review: tr("Review changes"),
+          discard: tr("Discard changes"),
+          database: tr("Create Database"),
+          rollback: tr("Rollback to #{id}", { id: target || "" }),
+        }[action]
+      : "";
+  const appSetting = setting && settings[setting];
   return (
-    <AppShell
-      breadcrumb={<Crumb items={[{ label: "Projects", onClick: () => navigate("/") }, { label: name }]} />}
-      actions={
+    <div className="application-view">
+      <div className="app-hero">
+        <div className="app-identity">
+          <ProjectIcon project={p} size={46} />
+          <div className="fill">
+            <div className="title-line">
+              <h1 className="cut" title={name}>
+                {name}
+              </h1>
+              <span className={`health health-${p.status}`}>
+                <i />
+                {p.status === "running" ? tr("Healthy") : statusLabel(p.status)}
+              </span>
+            </div>
+            <div className="app-link flex">
+              <a href={p.url} target="_blank" rel="noreferrer" className="cut" title={tr("Visit")}>
+                {p.host}
+              </a>
+              <button
+                className="icon-button"
+                title={tr("Copy URL")}
+                aria-label={tr("Copy URL")}
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(p.url);
+                    setNotice(tr("Copied URL"));
+                  } catch {
+                    setError(tr("Copy failed. Select the address to copy it."));
+                  }
+                }}
+              >
+                <Copy size={13} />
+              </button>
+            </div>
+          </div>
+        </div>
+        <div className="app-actions flex">
+          <RepoLink project={p} />
+          <button className="btn btn-primary" onClick={deploy} disabled={working || busy} aria-label={deployText}>
+            {live && !pending.length ? <RefreshCw size={15} /> : <Rocket size={15} />}
+            <span className="wide-only">{deployText}</span>
+            <span className="small-only">{tr("Deploy")}</span>
+          </button>
+        </div>
+      </div>
+      <nav className="app-tabs" aria-label={tr("Application navigation")}>
+        {(Object.keys(tabs) as Section[]).map((key) => (
+          <a
+            href={projectPath(name, key)}
+            key={key}
+            aria-label={tr(tabs[key])}
+            aria-current={section === key ? "page" : undefined}
+          >
+            <span className="wide-only">{tr(tabs[key])}</span>
+            <span className="small-only">
+              {key === "settings" ? <Settings size={17} /> : key === "deployments" ? tr("Deploys") : tr(tabs[key])}
+            </span>
+          </a>
+        ))}
+      </nav>
+      {notice && (
+        <div className="app-notice" role="status">
+          {notice}
+        </div>
+      )}
+      <ErrorNote error={project.error || deployments.error || (!action && error)} />
+      {!!pending.length && (
+        <div className="app-pending flex">
+          <Clock size={15} />
+          <span className="fill">{tr("{count} pending changes", { count: pending.length })}</span>
+          <button onClick={() => start("review")} className="flex">
+            {tr("Review changes")}
+            <ChevronRight size={14} />
+          </button>
+        </div>
+      )}
+      {(section === "overview" || section === "deployments" || section === "logs") && (
+        <DeploymentViews
+          project={p}
+          deployments={ds}
+          section={section}
+          deployment={deployment}
+          reload={refresh}
+          onRollback={(id) => start("rollback", id)}
+        />
+      )}
+      {section === "env" && <Environment key={reset} project={p} onChanged={changed} />}
+      {section === "domains" &&
+        (admin ? (
+          <RuntimeSettings key={"domains-" + reset} section="domains" project={p} onChanged={changed} />
+        ) : (
+          <Card title={tr("Domains")}>
+            <a href={p.url} target="_blank" rel="noreferrer">
+              {p.host}
+            </a>
+          </Card>
+        ))}
+      {section === "settings" && !setting && <SettingsList project={p} />}
+      {section === "settings" && setting && appSetting && (
         <>
-          {p && p.status === "running" && <a className="btn btn-ghost" href={p.url} target="_blank" rel="noreferrer"><Icon.external size={14} /> Visit</a>}
-          <button className="btn btn-primary" onClick={() => setDeploying(true)}><Icon.rocket size={14} /> Deploy</button>
-        </>
-      }
-    >
-      <div className="project-layout">
-        <ProjectNav active={section} onSelect={setSection} hasDeployments={ds.length > 0} isAdmin={p?.role === "admin"} />
-        <div className="project-content">
-          {notice && <div className="alert alert-info">{notice}</div>}
-          {actionError && <ErrorNote error={actionError} />}
-          {p && latest?.status === "failed" && section !== "logs" && (
-            <div className="alert alert-error"><Icon.alert size={16} /><span>The latest deployment failed: <span className="mono">{latest.error}</span></span></div>
-          )}
-
-          {section === "overview" && p && (
-            <Overview
-              project={p} deployments={ds} latest={latest} latestRunning={latestRunning}
-              onDeploy={() => setDeploying(true)}
-              onShowLogs={(id) => showLogs(id)}
-              onRollback={(id) => act(() => api.rollback(name, id), `Rolling back to deployment #${id}.`)}
-              onSection={setSection}
-            />
-          )}
-          {section === "deployments" && (
-            <Card title="Deployments" description={`${ds.length} deployment${ds.length === 1 ? "" : "s"} for ${name}`}>
-              {ds.length === 0 && <p className="muted">No deployments yet. Click <strong>Deploy</strong> to drop a zip.</p>}
-              {ds.map((d) => (
-                <div key={d.id} className={`row ${d.id === activeDeployment ? "row-active" : ""}`}>
-                  <div className="row-main" onClick={() => showLogs(d.id)} role="button" tabIndex={0}>
-                    <StatusIcon status={d.status} />
-                    <span className="mono">#{d.id}</span>
-                    <span className={`badge badge-${d.status} badge-sm`}>{d.status}</span>
-                    <span className="muted">{d.framework || d.source}</span>
-                    <span className="muted">{relativeTime(d.createdAt)}</span>
-                    <span className="muted">{duration(d)}</span>
-                  </div>
-                  <div className="row-actions">
-                    {d.status === "running" && d.image && d.image !== latestRunning?.image && (
-                      <button className="btn btn-ghost btn-sm" onClick={() => act(() => api.rollback(name, d.id), `Rolling back to deployment #${d.id}.`)}>Rollback to this</button>
-                    )}
-                    <button className="btn btn-ghost btn-sm" onClick={() => showLogs(d.id)}><Icon.terminal size={13} /> Logs</button>
-                  </div>
-                </div>
-              ))}
-            </Card>
-          )}
-          {section === "logs" && <LogPanel deploymentId={activeDeployment} deployments={ds} onSelect={showLogs} onEnded={refresh} />}
-          {section === "git" && p && (
-            <GitSection project={p} onLinked={(d) => { setSelected(d.id); setSection("logs"); refresh(); }} onChanged={(msg) => { setNotice(msg); refresh(); }} onError={setActionError} />
-          )}
-          {section === "env" && p && p.role === "admin" && <EnvSettings project={p} onChanged={(msg) => { setNotice(msg); setActionError(null); }} onError={setActionError} />}
-          {section === "database" && p && p.role === "admin" && (
-            <Card title="Postgres database" description="A database dedicated to this project. DATABASE_URL is injected into the app on its next deployment."
-              actions={!p.hasDatabase ? <button className="btn btn-primary" onClick={() => act(() => api.createDatabase(name), "Database created. Redeploy to connect.")}><Icon.database size={14} /> Create Database</button> : undefined}>
+          <a className="back-page" href={projectPath(name, "settings")}>
+            <ArrowLeft size={15} />
+            {tr("Application settings")}
+          </a>
+          {setting === "usage" ? (
+            <Usage projects={[p]} />
+          ) : !admin ? (
+            <p>{tr("Project administrator access required.")}</p>
+          ) : setting === "source" ? (
+            <div className="stack">
+              <GitSection project={p} onLinked={(d) => deployed(name, d)} onChanged={changed} onError={setError} />
+              <Card
+                title={tr("Deploy another source")}
+                actions={
+                  <button className="btn" onClick={() => start("upload")} disabled={busy}>
+                    <Icon.upload size={15} />
+                    {tr("Deploy")}
+                  </button>
+                }
+              >
+                <p className="muted">{tr("Upload a ZIP or deploy a public Git repository.")}</p>
+              </Card>
+            </div>
+          ) : setting === "db" ? (
+            <Card
+              title={tr("Postgres database")}
+              description={tr(
+                "A database dedicated to this project. DATABASE_URL is injected into the app on its next deployment.",
+              )}
+              actions={
+                !p.hasDatabase && (
+                  <button className="btn btn-primary" onClick={() => start("database")} disabled={busy}>
+                    {tr("Create Database")}
+                  </button>
+                )
+              }
+            >
               {p.hasDatabase ? (
                 <div className="kv-list">
-                  <div><span>Status</span><span className="badge badge-running"><StatusIcon status="running" />Provisioned</span></div>
-                  <div><span>Injected as</span><span className="mono">DATABASE_URL</span></div>
-                  <div><span>Reachable from</span><span className="muted">inside the cluster only</span></div>
+                  <div>
+                    <span>{tr("Status")}</span>
+                    <span>
+                      <StatusIcon status="running" />
+                      {tr("Provisioned")}
+                    </span>
+                  </div>
+                  <div>
+                    <span>{tr("Injected as")}</span>
+                    <span className="mono">DATABASE_URL</span>
+                  </div>
+                  <div>
+                    <span>{tr("Reachable from")}</span>
+                    <span>{tr("inside the cluster only")}</span>
+                  </div>
                 </div>
               ) : (
-                <p className="muted">No database yet. Creating one takes a few seconds; the connection string is stored as a secret and injected on the next deploy.</p>
+                <p>{tr("The database connection string is stored as a secret and added on the next deployment.")}</p>
               )}
             </Card>
-          )}
-          {section === "access" && p && p.role === "admin" && (
-            <AccessSettings project={p} onChanged={(msg) => { setNotice(msg); }} onError={setActionError} />
-          )}
-          {section === "danger" && p && p.role === "admin" && (
-            <Card title="Delete project" description="Removes the deployment history, the running app and its database. This cannot be undone.">
-              <DeleteForm project={p} onDeleted={() => navigate("/")} onError={setActionError} />
+          ) : setting === "danger" ? (
+            <Card
+              title={tr("Delete project")}
+              description={tr(
+                "Removes the deployment history, the running app and its database. This cannot be undone.",
+              )}
+            >
+              <DeleteForm project={p} onDeleted={() => navigate("/")} onError={setError} />
             </Card>
+          ) : (
+            <RuntimeSettings key={setting + reset} section={setting} project={p} onChanged={changed} />
           )}
-        </div>
-      </div>
-
-      {deploying && <DeployModal projectName={name} onClose={() => setDeploying(false)} onDeployed={onDeployed} />}
-    </AppShell>
-  );
-}
-
-function Overview({ project, deployments, latest, latestRunning, onDeploy, onShowLogs, onRollback, onSection }: {
-  project: Project; deployments: Deployment[]; latest?: Deployment; latestRunning?: Deployment;
-  onDeploy: () => void; onShowLogs: (id: number) => void; onRollback: (id: number) => void; onSection: (s: Section) => void;
-}) {
-  if (deployments.length === 0) {
-    return (
-      <div className="card empty">
-        <div className="empty-icon"><Icon.rocket size={28} /></div>
-        <h2>Deploy {project.name}</h2>
-        <p className="muted">Drop a zip of your app, or deploy a folder from your laptop with the CLI:</p>
-        <pre className="code">{`slipway login <server-url> --token <token>\ncd my-app && slipway deploy`}</pre>
-        <div className="empty-actions">
-          <button className="btn btn-primary" onClick={onDeploy}><Icon.upload size={14} /> Drop a zip</button>
-          <button className="btn" disabled title="Coming soon">Connect Git repository</button>
-        </div>
-      </div>
-    );
-  }
-  return (
-    <div className="stack">
-      <Card
-        title={<span className="title-row"><span className="project-icon"><Icon.box size={16} /></span>{project.name}</span>}
-        actions={
-          <>
-            <a className="btn btn-ghost btn-sm" href={project.url} target="_blank" rel="noreferrer"><Icon.external size={13} /> Visit</a>
-            {latestRunning && latest && latestRunning.id !== latest.id && (
-              <button className="btn btn-ghost btn-sm" onClick={() => onRollback(latestRunning.id)}>Rollback to #{latestRunning.id}</button>
-            )}
-            <button className="btn btn-primary btn-sm" onClick={onDeploy}><Icon.rocket size={13} /> Deploy</button>
-          </>
-        }
-      >
-        <div className="kv-list">
-          <div><span>Status</span><span><StatusBadge status={project.status} /></span></div>
-          <div><span>Domain</span><span><Icon.globe size={13} className="muted" /> <a className="link" href={project.url} target="_blank" rel="noreferrer">{project.host}</a> {project.tls && <span className="badge badge-running badge-sm">HTTPS</span>}</span></div>
-          <div><span>Framework</span><span>{latest?.framework ?? "—"}</span></div>
-          <div><span>Created</span><span className="muted">{relativeTime(project.createdAt)}</span></div>
-        </div>
-      </Card>
-
-      <Card title="Latest deployment" actions={latest && <button className="btn btn-ghost btn-sm" onClick={() => onShowLogs(latest.id)}><Icon.terminal size={13} /> View logs</button>}>
-        {latest && (
-          <div className="kv-list">
-            <div><span>Deployment</span><span><StatusIcon status={latest.status} /> <span className="mono">#{latest.id}</span> <span className={`badge badge-${latest.status} badge-sm`}>{latest.status}</span></span></div>
-            <div><span>When</span><span className="muted">{relativeTime(latest.createdAt)}{latest.finishedAt ? ` · took ${duration(latest)}` : ""}</span></div>
-            <div><span>Image</span><span className="mono muted">{latest.image?.split("/").pop() ?? "—"}</span></div>
-            {latest.error && <div><span>Error</span><span className="error-text">{latest.error}</span></div>}
+        </>
+      )}
+      {action === "upload" && <DeployModal projectName={name} onClose={close} onDeployed={deployed} />}
+      {action && action !== "upload" && (
+        <Dialog title={currentAction} onClose={close} busy={working}>
+          <div className="flex dialog-project">
+            <ProjectIcon project={p} size={22} />
+            <strong className="cut">{p.name}</strong>
           </div>
-        )}
-      </Card>
-
-      <div className="resource-grid">
-        <a className="resource-card" href="#" onClick={(e) => { e.preventDefault(); onSection("env"); }}>
-          <Icon.key size={18} />
-          <div><strong>Environment Variables</strong><div className="muted">API keys and secrets for your app</div></div>
-          <Icon.chevron size={16} className="muted" />
-        </a>
-        <a className="resource-card" href="#" onClick={(e) => { e.preventDefault(); onSection("database"); }}>
-          <Icon.database size={18} />
-          <div><strong>Database</strong><div className="muted">{project.hasDatabase ? "Postgres provisioned" : "Create a Postgres database"}</div></div>
-          <Icon.chevron size={16} className="muted" />
-        </a>
-        <a className="resource-card" href="#" onClick={(e) => { e.preventDefault(); onSection("deployments"); }}>
-          <Icon.list size={18} />
-          <div><strong>Deployments</strong><div className="muted">{deployments.length} total · roll back anytime</div></div>
-          <Icon.chevron size={16} className="muted" />
-        </a>
-      </div>
+          {action === "rollback" && (
+            <p>{tr("Restore the selected image. Keep the live configuration and all pending changes.")}</p>
+          )}
+          {action === "database" && (
+            <p>
+              {tr(
+                "A database dedicated to this project. DATABASE_URL is injected into the app on its next deployment.",
+              )}
+            </p>
+          )}
+          {action === "deploy" && (
+            <p>{tr("Redeploy the current image from #{id} with the saved configuration.", { id: target! })}</p>
+          )}
+          {action === "discard" && <p>{tr("Discard all pending changes for this project?")}</p>}
+          {["review", "deploy", "discard"].includes(action) && pending.length > 0 && (
+            <ul className="change-list">
+              {pending.map((item) => (
+                <li key={item}>{item}</li>
+              ))}
+            </ul>
+          )}
+          <ErrorNote error={error} />
+          <div className="modal-actions">
+            {action === "review" ? (
+              <>
+                <button className="btn" disabled={busy} onClick={() => start("discard")}>
+                  {tr("Discard changes")}
+                </button>
+                <button className="btn btn-primary" disabled={busy} onClick={deploy}>
+                  {deployText}
+                </button>
+              </>
+            ) : (
+              <>
+                {action === "deploy" && (
+                  <button className="btn btn-ghost" disabled={working} onClick={() => start("upload")}>
+                    {tr("Change source")}
+                  </button>
+                )}
+                <button className="btn" disabled={working} onClick={close}>
+                  {tr("Cancel")}
+                </button>
+                <button
+                  className={action === "discard" ? "btn btn-danger" : "btn btn-primary"}
+                  disabled={busy || working}
+                  onClick={confirmAction}
+                >
+                  {currentAction}
+                </button>
+              </>
+            )}
+          </div>
+        </Dialog>
+      )}
     </div>
   );
 }
 
-function LogPanel({ deploymentId, deployments, onSelect, onEnded }: { deploymentId: number | null; deployments: Deployment[]; onSelect: (id: number) => void; onEnded: () => void }) {
-  const [lines, setLines] = useState<string[]>([]);
-  const boxRef = useRef<HTMLPreElement>(null);
-  const current = deployments.find((d) => d.id === deploymentId);
-
-  useEffect(() => {
-    setLines([]);
-    if (!deploymentId) return;
-    const controller = new AbortController();
-    streamLogs(`/deployments/${deploymentId}/logs`, (line) => setLines((prev) => [...prev, line]), controller.signal)
-      .then(() => onEnded())
-      .catch(() => {});
-    return () => controller.abort();
-  }, [deploymentId]);
-
-  useEffect(() => {
-    const el = boxRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [lines]);
-
-  return (
-    <Card
-      title="Build and deploy log"
-      actions={
-        <select className="select-sm" value={deploymentId ?? ""} onChange={(e) => onSelect(Number(e.target.value))}>
-          {deployments.map((d) => <option key={d.id} value={d.id}>#{d.id} · {d.status} · {relativeTime(d.createdAt)}</option>)}
-        </select>
-      }
-    >
-      <div className="log-status">
-        {current && <StatusIcon status={current.status} />}
-        <span className="muted">{current?.status === "running" ? "Completed" : current?.status === "failed" ? "Failed" : "Streaming…"}</span>
-      </div>
-      <pre ref={boxRef} className="terminal">
-        {lines.length === 0 ? "Waiting for log output…" : lines.join("\n")}
-      </pre>
-    </Card>
-  );
-}
-
-function EnvSettings({ project, onChanged, onError }: { project: Project; onChanged: (msg: string) => void; onError: (msg: string | null) => void }) {
-  const env = usePolling(() => api.env(project.name), [project.name], 10000);
-  const [key, setKey] = useState("");
-  const [value, setValue] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  async function run(fn: () => Promise<unknown>, done: string) {
-    setBusy(true); onError(null);
-    try { await fn(); onChanged(done); env.reload(); } catch (e) { onError(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
-  }
-
-  return (
-    <Card title="Environment Variables" description="Available to your app on its next deployment, for example OPENAI_API_KEY.">
-      <table className="kv-table">
-        <tbody>
-          {(env.data ?? []).map((v: EnvVar) => (
-            <tr key={v.key}>
-              <td className="mono">{v.key}</td>
-              <td className="muted">{v.source === "literal" ? <span className="mono">{v.value}</span> : "injected from the project database"}</td>
-              <td className="right">
-                {v.source === "literal" && (
-                  <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => run(() => api.deleteEnv(project.name, v.key), `Removed ${v.key}. Redeploy to apply.`)}>
-                    <Icon.trash size={13} /> Remove
-                  </button>
-                )}
-              </td>
-            </tr>
-          ))}
-          {env.data && env.data.length === 0 && <tr><td colSpan={3} className="muted">No variables yet.</td></tr>}
-        </tbody>
-      </table>
-      <form className="inline-form" onSubmit={(e) => { e.preventDefault(); if (!key) return; run(async () => { await api.setEnv(project.name, key, value); setKey(""); setValue(""); }, `Saved ${key}. Redeploy to apply.`); }}>
-        <input className="mono" value={key} onChange={(e) => setKey(e.target.value)} placeholder="KEY" required />
-        <input className="mono" value={value} onChange={(e) => setValue(e.target.value)} placeholder="value" />
-        <button className="btn btn-ghost" disabled={busy || !key}>Add</button>
-      </form>
-    </Card>
-  );
-}
-
-function GitSection({ project, onLinked, onChanged, onError }: { project: Project; onLinked: (d: Deployment) => void; onChanged: (msg: string) => void; onError: (msg: string | null) => void }) {
-  const [status, setStatus] = useState<GitHubStatus | null>(null);
-  const [repo, setRepo] = useState("");
-  const [branch, setBranch] = useState("");
-  const [autoDeploy, setAutoDeploy] = useState(true);
-  const [busy, setBusy] = useState(false);
-
-  useEffect(() => { api.githubStatus().then(setStatus).catch((e) => onError(e instanceof Error ? e.message : String(e))); }, [onError]);
-  const repos = (status?.installations ?? []).flatMap((i) => i.repositories.map((r) => ({ ...r, account: i.account })));
-
-  async function run(fn: () => Promise<void>, done?: string) {
-    setBusy(true); onError(null);
-    try { await fn(); if (done) onChanged(done); } catch (e) { onError(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
-  }
-
-  if (!project.repo) {
+const settingIcons = {
+  runtime: Cpu,
+  source: GitBranch,
+  db: Database,
+  usage: BarChart3,
+  config: FileText,
+  secret: LockKeyhole,
+  pvc: HardDrive,
+  traits: Blocks,
+  danger: Trash2,
+  manifest: FileCode2,
+};
+function SettingsList({ project: p }: { project: Project }) {
+  const admin = p.role === "admin";
+  const notes: Partial<Record<Setting, string>> = {
+    runtime: p.framework || tr("Automatic"),
+    source: repoIdentity(p)?.name || (p.deployedAt ? "ZIP" : tr("Not connected")),
+    db: p.hasDatabase ? "PostgreSQL" : tr("Not connected"),
+    usage: tr("Last 30 days"),
+    config: "ConfigMap",
+    secret: "Secret",
+    pvc: "PVC",
+    traits: "KubeVela Traits",
+  };
+  function group(title: string, items: Setting[]) {
     return (
-      <Card title="Git repository" description="Link a repository to deploy from it and to redeploy automatically on every push.">
-        {status && !status.configured && (
-          <p className="muted">The GitHub App is not configured on this server yet. See <a className="link" href="/settings/github" onClick={(e) => { e.preventDefault(); navigate("/settings/github"); }}>GitHub settings</a> for the five-minute setup, or deploy a public repository with <strong>Deploy → Git repository</strong>.</p>
-        )}
-        {status?.configured && (
-          <form className="inline-form" onSubmit={(e) => { e.preventDefault(); if (!repo) return; run(async () => { const r = await api.linkRepo(project.name, repo.replace("https://github.com/", ""), branch, autoDeploy); if ("id" in r) onLinked(r); else onChanged(`Linked ${repo}.`); }); }}>
-            <select className="mono" value={repo} onChange={(e) => { setRepo(e.target.value); setBranch(repos.find((r) => "https://github.com/" + r.fullName === e.target.value)?.defaultBranch ?? ""); }} required>
-              <option value="">Choose a repository</option>
-              {repos.map((r) => <option key={r.fullName} value={"https://github.com/" + r.fullName}>{r.account}/{r.fullName}{r.private ? " · private" : ""}</option>)}
-            </select>
-            <input className="mono" value={branch} onChange={(e) => setBranch(e.target.value)} placeholder="branch (default)" />
-            <label className="check"><input type="checkbox" checked={autoDeploy} onChange={(e) => setAutoDeploy(e.target.checked)} /> Deploy on push</label>
-            <button className="btn btn-primary" disabled={busy || !repo}>Link & deploy</button>
-          </form>
-        )}
-      </Card>
+      <section className="settings-group">
+        <h3>{title}</h3>
+        {items.map((key) => {
+          const Glyph = settingIcons[key];
+          return (
+            <a key={key} className="setting-link" href={projectPath(p.name, "settings", key)}>
+              <Glyph size={17} />
+              <span className="fill">{tr(settings[key])}</span>
+              <span className="muted cut">{notes[key]}</span>
+              <ChevronRight size={16} />
+            </a>
+          );
+        })}
+      </section>
     );
   }
-
   return (
-    <Card title="Git repository" description={project.autoDeploy ? "Every push to the tracked branch redeploys this project." : "Deploy-on-push is off; deploy manually when you want."}
-      actions={
+    <>
+      {group(tr("Application settings"), admin ? ["runtime", "source", "db", "usage"] : ["usage"])}
+      {admin && (
         <>
-          <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => run(async () => { await api.linkRepo(project.name, project.repo ?? "", project.branch ?? "", !project.autoDeploy, false); }, project.autoDeploy ? "Deploy on push disabled." : "Deploy on push enabled.")}>
-            {project.autoDeploy ? "Disable deploy on push" : "Enable deploy on push"}
-          </button>
-          <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => run(async () => { const d = await api.deployRepo(project.name, `https://github.com/${project.repo}`, project.branch ?? ""); onLinked(d); })}>
-            <Icon.rocket size={13} /> Deploy now
-          </button>
+          {group(tr("Advanced"), ["config", "secret", "pvc", "traits"])}
+          <div className="spread settings-end">
+            <a className="link muted" href={projectPath(p.name, "settings", "danger")}>
+              {tr("Danger Zone")}
+            </a>
+            <a className="btn btn-sm" href={projectPath(p.name, "settings", "manifest")}>
+              <FileCode2 size={15} />
+              {tr("View manifest")}
+            </a>
+          </div>
         </>
-      }
-    >
-      <div className="kv-list">
-        <div><span>Repository</span><span><Icon.github size={14} className="muted" /> <a className="link mono" href={`https://github.com/${project.repo}`} target="_blank" rel="noreferrer">{project.repo}</a></span></div>
-        <div><span>Branch</span><span className="mono">{project.branch || "default branch"}</span></div>
-        <div><span>Deploy on push</span><span><span className={`badge badge-${project.autoDeploy ? "running" : "empty"} badge-sm`}>{project.autoDeploy ? "enabled" : "disabled"}</span></span></div>
-      </div>
-      <div className="inline-form">
-        <button className="btn btn-ghost" disabled={busy} onClick={() => run(async () => { await api.unlinkRepo(project.name); }, "Repository unlinked. Pushes no longer deploy.")}><Icon.trash size={14} /> Unlink repository</button>
-      </div>
-    </Card>
-  );
-}
-
-function AccessSettings({ project, onChanged, onError }: { project: Project; onChanged: (msg: string) => void; onError: (msg: string | null) => void }) {
-  const members = usePolling(() => api.members(project.name), [project.name], 10000);
-  const team = usePolling(() => api.users(), [], 15000);
-  const [email, setEmail] = useState("");
-  const [role, setRole] = useState("member");
-  const [busy, setBusy] = useState(false);
-  const memberEmails = new Set((members.data ?? []).map((m) => m.email));
-  const candidates = (team.data ?? []).filter((u) => !memberEmails.has(u.email));
-
-  async function run(fn: () => Promise<unknown>, done: string) {
-    setBusy(true);
-    onError(null);
-    try { await fn(); onChanged(done); members.reload(); } catch (e) { onError(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
-  }
-
-  return (
-    <Card title="Access" description="Only these people and site administrators can see this project. Administrators can also change settings, members and delete it.">
-      <table className="kv-table">
-        <tbody>
-          {(members.data ?? []).map((m) => (
-            <tr key={m.email}>
-              <td className="strong">{m.email}</td>
-              <td>
-                <select className="select-sm" value={m.role} disabled={busy} onChange={(e) => run(() => api.updateMember(project.name, m.email, e.target.value), `${m.email} is now a project ${e.target.value}.`)}>
-                  <option value="member">member</option>
-                  <option value="admin">admin</option>
-                </select>
-              </td>
-              <td className="right"><button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => run(() => api.removeMember(project.name, m.email), `Removed ${m.email} from the project.`)}><Icon.trash size={13} /> Remove</button></td>
-            </tr>
-          ))}
-          {members.data && members.data.length === 0 && <tr><td colSpan={3} className="muted">No members yet; only site administrators can see this project.</td></tr>}
-        </tbody>
-      </table>
-      <form className="inline-form" onSubmit={(e) => { e.preventDefault(); if (!email) return; run(async () => { await api.addMember(project.name, email, role); setEmail(""); }, `Added ${email}.`); }}>
-        <select value={email} onChange={(e) => setEmail(e.target.value)} required>
-          <option value="">Add a team member…</option>
-          {candidates.map((u) => <option key={u.email} value={u.email}>{u.email}</option>)}
-        </select>
-        <select className="select-sm" value={role} onChange={(e) => setRole(e.target.value)}><option value="member">member</option><option value="admin">admin</option></select>
-        <button className="btn btn-primary" disabled={busy || !email}>Add</button>
-      </form>
-      <p className="muted" style={{ marginTop: 10 }}>Team members are invited on the <a className="link" href="/settings/team" onClick={(e) => { e.preventDefault(); navigate("/settings/team"); }}>Team page</a>.</p>
-    </Card>
-  );
-}
-
-function DeleteForm({ project, onDeleted, onError }: { project: Project; onDeleted: () => void; onError: (msg: string | null) => void }) {
-  const [text, setText] = useState("");
-  const [busy, setBusy] = useState(false);
-  return (
-    <form className="inline-form" onSubmit={async (e) => { e.preventDefault(); if (text !== project.name) return; setBusy(true); onError(null); try { await api.deleteProject(project.name); onDeleted(); } catch (err) { onError(err instanceof Error ? err.message : String(err)); } finally { setBusy(false); } }}>
-      <input value={text} onChange={(e) => setText(e.target.value)} placeholder={`Type ${project.name} to confirm`} />
-      <button className="btn btn-danger" disabled={busy || text !== project.name}><Icon.trash size={14} /> Delete</button>
-    </form>
+      )}
+    </>
   );
 }

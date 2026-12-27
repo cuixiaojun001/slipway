@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/cuixiaojun001/slipway/internal/naming"
+	"github.com/cuixiaojun001/slipway/internal/store"
 	"sigs.k8s.io/yaml"
 )
 
@@ -11,12 +12,14 @@ import (
 const ComponentName = "main"
 
 type AppSpec struct {
-	ProjectID   int64
-	ProjectName string
-	Image       string
-	Port        int
-	EnvSecret   string   // Secret holding env values; empty means none
-	EnvKeys     []string // keys to inject from EnvSecret, one container env var each
+	DeploymentID int64
+	Runtime      *store.RuntimeConfig
+	ProjectID    int64
+	ProjectName  string
+	Image        string
+	Port         int
+	EnvSecret    string   // Secret holding env values; empty means none
+	EnvKeys      []string // keys to inject from EnvSecret, one container env var each
 }
 
 // Application renders the KubeVela Application that runs a project.
@@ -41,6 +44,7 @@ func Application(s AppSpec) ([]byte, error) {
 			ExposeType: "ClusterIP",
 		},
 	}
+	configureRuntime(&comp, s)
 	for _, key := range s.EnvKeys {
 		comp.Properties.Env = append(comp.Properties.Env, envVar{
 			Name:      key,
@@ -74,12 +78,15 @@ type spec struct {
 }
 
 type component struct {
-	Name       string     `json:"name"`
-	Type       string     `json:"type"`
-	Properties properties `json:"properties"`
+	Traits     []runtimeTrait `json:"traits,omitempty"`
+	Name       string         `json:"name"`
+	Type       string         `json:"type"`
+	Properties properties     `json:"properties"`
 }
 
 type properties struct {
+	CPU        string     `json:"cpu,omitempty"`
+	Memory     string     `json:"memory,omitempty"`
 	Image      string     `json:"image"`
 	Ports      []portSpec `json:"ports"`
 	ExposeType string     `json:"exposeType,omitempty"`

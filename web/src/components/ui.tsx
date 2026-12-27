@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ApiError, api, navigate, relativeTime, type Deployment, type Status } from "../api";
+import { tr, errorText, languagePreference, locale, savePreference, setLanguage } from "../i18n";
+import { api, relativeTime, type Deployment, type Status } from "../api";
 
 /* ---------- icons ---------- */
 
@@ -13,6 +14,10 @@ function Svg({ size = 16, className, children }: IconProps & { children: ReactNo
   );
 }
 export const Icon = {
+  mail: (p: IconProps) => <Svg {...p}><rect x="2.5" y="4.5" width="19" height="15" rx="2" /><path d="m3 6 9 7 9-7" /></Svg>,
+  light: (p: IconProps) => <Svg {...p}><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4" /></Svg>,
+  dark: (p: IconProps) => <Svg {...p}><path d="M20.5 14A9 9 0 0 1 10 3.5 9 9 0 1 0 20.5 14Z" /></Svg>,
+  system: (p: IconProps) => <Svg {...p}><rect x="2.5" y="3.5" width="19" height="13.5" rx="2" /><path d="M8 21h8M12 17v4" /></Svg>,
   grid: (p: IconProps) => <Svg {...p}><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /></Svg>,
   box: (p: IconProps) => <Svg {...p}><path d="M12 2 3 7v10l9 5 9-5V7z" /><path d="M3 7l9 5 9-5M12 12v10" /></Svg>,
   rocket: (p: IconProps) => <Svg {...p}><path d="M5 15c-1.5 1.5-2 5-2 5s3.5-.5 5-2" /><path d="M9 15l-2-2c1-4 4-8 10-10 1.5-.4 2.4.5 2 2-2 6-6 9-10 10z" /><circle cx="15" cy="9" r="1.2" /></Svg>,
@@ -36,8 +41,12 @@ export const Icon = {
 
 /* ---------- status ---------- */
 
+export function statusLabel(status: Status) {
+  return status === "empty" ? tr("No deployments") : tr(status);
+}
+
 export function StatusBadge({ status }: { status: Status }) {
-  const label = status === "empty" ? "No deployments" : status;
+  const label = statusLabel(status);
   return (
     <span className={`badge badge-${status}`}>
       <StatusIcon status={status} />
@@ -55,116 +64,57 @@ export function StatusIcon({ status }: { status: Status }) {
 
 /* ---------- layout ---------- */
 
-export function AppShell({ breadcrumb, actions, children }: { breadcrumb: ReactNode; actions?: ReactNode; children: ReactNode }) {
+const themes = { light: "Light", dark: "Dark", system: "Follow system" } as const;
+
+export function Preferences() {
+  const root = document.documentElement;
+  const [mode, setMode] = useState(root.style.colorScheme || "system");
+
+  function select(choice: keyof typeof themes) {
+    root.style.colorScheme = choice === "system" ? "" : choice;
+    setMode(choice);
+    savePreference("slipway_theme", choice);
+  }
+
   return (
-    <div className="shell">
-      <Sidebar />
-      <div className="main">
-        <Topbar breadcrumb={breadcrumb} actions={actions} />
-        <main className="content">{children}</main>
+    <div className="preferences">
+      <label className="language" title="Language / 语言">
+        <Icon.globe size={16} />
+        <span>{locale() === "zh-CN" ? "中文" : "EN"}</span>
+        <select aria-label="Language / 语言" value={languagePreference()} onChange={(e) => setLanguage(e.target.value)}>
+          <option value="auto">跟随浏览器 / Auto</option>
+          <option value="zh-CN" lang="zh-CN">简体中文</option>
+          <option value="en" lang="en">English</option>
+        </select>
+      </label>
+      <div className="theme-switch" role="group" aria-label={tr("Appearance")}>
+        {(Object.keys(themes) as (keyof typeof themes)[]).map((choice) => {
+          const ModeIcon = Icon[choice];
+          const label = tr(themes[choice]);
+          return (
+            <button type="button" key={choice} title={label} aria-label={label}
+              aria-pressed={mode === choice} onClick={() => select(choice)}>
+              <ModeIcon size={17} />
+            </button>
+          );
+        })}
       </div>
     </div>
   );
 }
 
-function Crumb({ items }: { items: { label: string; onClick?: () => void }[] }) {
+export function LoginLayout({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <nav className="crumbs">
-      {items.map((it, i) => (
-        <span key={i} className="crumb-item">
-          {i > 0 && <Icon.chevron size={14} className="crumb-sep" />}
-          {it.onClick ? <a href="#" onClick={(e) => { e.preventDefault(); it.onClick?.(); }}>{it.label}</a> : <span>{it.label}</span>}
-        </span>
-      ))}
-    </nav>
-  );
-}
-
-export function Topbar({ breadcrumb, actions }: { breadcrumb: ReactNode; actions?: ReactNode }) {
-  return (
-    <header className="topbar">
-      <div className="topbar-inner">
-        {breadcrumb}
-        <div className="topbar-actions">{actions}</div>
-      </div>
-    </header>
-  );
-}
-
-export { Crumb };
-
-export function Sidebar() {
-  const [user, setUser] = useState<{ email: string; admin: boolean } | null>(null);
-  useEffect(() => { api.authStatus().then((s) => setUser(s.user)).catch(() => {}); }, []);
-  return (
-    <aside className="sidebar">
-      <a className="brand" href="/" onClick={(e) => { e.preventDefault(); navigate("/"); }}>
-        <span className="brand-mark" />
-        <span>Slipway</span>
-        <span className="brand-version">v0.1</span>
-      </a>
-      <nav className="sidenav">
-        <a className="sidenav-item" href="/" onClick={(e) => { e.preventDefault(); navigate("/"); }}>
-          <Icon.grid /> Dashboard
-        </a>
-        <a className="sidenav-item" href="/" onClick={(e) => { e.preventDefault(); navigate("/"); }}>
-          <Icon.box /> Projects
-        </a>
-      </nav>
-      <div className="sidenav-group">Resources</div>
-      <nav className="sidenav">
-        <a className="sidenav-item" href="https://github.com/cuixiaojun001/slipway" target="_blank" rel="noreferrer">
-          <Icon.book /> Documentation <Icon.external size={12} className="muted" />
-        </a>
-        <a className="sidenav-item" href="/settings/github" onClick={(e) => { e.preventDefault(); navigate("/settings/github"); }}>
-          <Icon.github /> GitHub
-        </a>
-      </nav>
-      {user && (
-        <>
-          <div className="sidenav-group">Account</div>
-          <nav className="sidenav">
-            <a className="sidenav-item" href="/settings/tokens" onClick={(e) => { e.preventDefault(); navigate("/settings/tokens"); }}><Icon.key /> Personal tokens</a>
-            {user.admin && <a className="sidenav-item" href="/settings/team" onClick={(e) => { e.preventDefault(); navigate("/settings/team"); }}><Icon.users /> Team</a>}
-          </nav>
-        </>
-      )}
-      <div className="sidebar-bottom">
-        {user && <div className="server-pill user-pill" title={user.email}><Icon.user size={13} /> <span>{user.email}</span></div>}
-        <div className="server-pill"><span className="status-icon ok"><Svg size={12}><path d="M5 12l5 5L19 7" /></Svg></span> Server connected</div>
-        <button className="btn btn-ghost btn-sm btn-block" onClick={async () => { if (user) { await api.logout(); window.location.href = "/login"; } else { localStorage.removeItem("slipway.token"); window.location.reload(); } }}>
-          <Icon.logout size={14} /> Sign out
-        </button>
-      </div>
-    </aside>
-  );
-}
-
-export type Section = "overview" | "deployments" | "logs" | "git" | "env" | "database" | "access" | "danger";
-
-export function ProjectNav({ active, onSelect, hasDeployments, isAdmin }: { active: Section; onSelect: (s: Section) => void; hasDeployments: boolean; isAdmin: boolean }) {
-  const items: { id: Section; label: string; icon: ReactNode; disabled?: boolean }[] = [
-    { id: "overview", label: "Overview", icon: <Icon.grid /> },
-    { id: "deployments", label: "Deployments", icon: <Icon.list /> },
-    { id: "logs", label: "Logs", icon: <Icon.terminal />, disabled: !hasDeployments },
-    { id: "git", label: "Git Repository", icon: <Icon.github /> },
-    ...(isAdmin ? [
-      { id: "env" as Section, label: "Environment Variables", icon: <Icon.key /> },
-      { id: "database" as Section, label: "Database", icon: <Icon.database /> },
-      { id: "access" as Section, label: "Access", icon: <Icon.users /> },
-      { id: "danger" as Section, label: "Danger Zone", icon: <Icon.trash /> },
-    ] : []),
-  ];
-  return (
-    <nav className="project-nav">
-      {items.map((it) => (
-        <button key={it.id} className={`project-nav-item ${active === it.id ? "active" : ""} ${it.disabled ? "disabled" : ""}`}
-          onClick={() => !it.disabled && onSelect(it.id)} disabled={it.disabled}>
-          {it.icon}
-          <span>{it.label}</span>
-        </button>
-      ))}
-    </nav>
+    <div className="login">
+      <header className="login-header">
+        <div className="brand"><span className="brand-mark" />Slipway</div>
+        <Preferences />
+      </header>
+      <main className="login-panel">
+        <h1>{title}</h1>
+        {children}
+      </main>
+    </div>
   );
 }
 
@@ -175,7 +125,7 @@ export function ErrorNote({ error }: { error: unknown }) {
   return (
     <div className="alert alert-error">
       <Icon.alert size={16} />
-      <span>{error instanceof Error ? error.message : String(error)}</span>
+      <span>{errorText(error instanceof Error ? error.message : String(error))}</span>
     </div>
   );
 }
@@ -202,11 +152,11 @@ export function DeployModal({
   onClose,
   onDeployed,
 }: {
-  projectName?: string;
+  projectName: string;
   onClose: () => void;
   onDeployed: (name: string, deployment: Deployment) => void;
 }) {
-  const [name, setName] = useState(projectName ?? "");
+  const name = projectName;
   const [mode, setMode] = useState<"upload" | "git">("upload");
   const [repoUrl, setRepoUrl] = useState("");
   const [github, setGithub] = useState<import("../api").GitHubStatus | null>(null);
@@ -218,38 +168,26 @@ export function DeployModal({
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    const onKey = (e: KeyboardEvent) => !busy && e.key === "Escape" && onClose();
     window.addEventListener("keydown", onKey);
-    api.githubStatus().then(setGithub).catch(() => {});
+
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onClose, busy]);
+  useEffect(() => { api.githubStatus().then(setGithub).catch(() => {}); }, []);
 
   const githubRepos = (github?.installations ?? []).flatMap((i) => i.repositories.map((r) => ({ ...r, account: i.account })));
   const repoOptions = github?.configured ? githubRepos : [];
 
-  const repoName = repoUrl.replace(/\/+$/, "").split(/[/:]/).pop()?.replace(/\.git$/i, "") ?? "";
-
   async function upload() {
     if (mode === "upload" && !file) return;
     if (mode === "git" && !/^https?:\/\//.test(repoUrl.trim())) {
-      setError("Enter a public Git repository URL starting with http(s)://");
+      setError(tr("Enter a public Git repository URL starting with http(s)://"));
       return;
     }
     setBusy(true);
     setError(null);
     try {
-      const base = mode === "git" ? repoName : file!.name.replace(/\.(zip|tar\.gz|tgz)$/i, "");
-      const target = (name || base)
-        .toLowerCase()
-        .replace(/[^a-z0-9-]+/g, "-")
-        .replace(/^-+|-+$/g, "")
-        .slice(0, 40);
-      if (!target) throw new Error("Give the project a name.");
-      try {
-        await api.createProject(target);
-      } catch (err) {
-        if (!(err instanceof ApiError && err.status === 409)) throw err;
-      }
+      const target = name;
       const deployment = mode === "git" ? await api.deployRepo(target, repoUrl.trim(), branch.trim()) : await api.deploy(target, file!);
       onDeployed(target, deployment);
     } catch (err) {
@@ -262,44 +200,38 @@ export function DeployModal({
   const sizeLabel = file ? (file.size < 1024 * 1024 ? `${Math.max(1, Math.round(file.size / 1024))} KB` : `${(file.size / 1024 / 1024).toFixed(1)} MB`) : "";
 
   return (
-    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="overlay" onMouseDown={(e) => !busy && e.target === e.currentTarget && onClose()}>
       <div className="modal card">
-        <h2>{projectName ? `Deploy to ${projectName}` : "Add a project"}</h2>
+        <h2>{tr("Deploy to {project}", { project: projectName })}</h2>
         <div className="segmented">
-          <button className={mode === "upload" ? "active" : ""} onClick={() => setMode("upload")}><Icon.upload size={14} /> Upload a zip</button>
-          <button className={mode === "git" ? "active" : ""} onClick={() => setMode("git")}><Icon.github size={14} /> Git repository</button>
+          <button className={mode === "upload" ? "active" : ""} onClick={() => setMode("upload")}><Icon.upload size={14} /> {tr("Upload a zip")}</button>
+          <button className={mode === "git" ? "active" : ""} onClick={() => setMode("git")}><Icon.github size={14} /> {tr("Git repository")}</button>
         </div>
         <p className="muted">
           {mode === "upload"
-            ? "Drop a zip of your app, for example an export from Bolt or Lovable, or anything with an index.html, package.json or requirements.txt."
+            ? tr("Upload a ZIP from Bolt or Lovable, or a project containing index.html, package.json or requirements.txt.")
             : repoOptions.length > 0
-              ? "Pick a repository the Slipway GitHub App is installed on. Private repositories work; link it on the project page to enable deploy on push."
-              : "Public repository for now: Slipway clones it and builds it like an upload. Connect the GitHub App under GitHub in the sidebar to deploy private repositories and enable deploy on push."}
+              ? tr("Choose a public or private repository with the GitHub App installed. Link it on the project page to deploy on push.")
+              : tr("Enter a public repository URL. For private repositories or automatic deployments, connect a GitHub App in the sidebar.")}
         </p>
-        {!projectName && (
-          <label className="field">
-            <span>Project name</span>
-            <input value={name} onChange={(e) => setName(e.target.value)} placeholder={mode === "git" ? "my-app (defaults to the repository name)" : "my-app (defaults to the file name)"} />
-          </label>
-        )}
         {mode === "git" && repoOptions.length > 0 && (
           <label className="field">
-            <span>Repository</span>
+            <span>{tr("Repository")}</span>
             <select className="mono" value={repoUrl} onChange={(e) => { setRepoUrl(e.target.value); setBranch(repoOptions.find((r) => "https://github.com/" + r.fullName === e.target.value)?.defaultBranch ?? ""); }}>
-              <option value="">Choose a repository you installed the app on</option>
-              {repoOptions.map((r) => <option key={r.fullName} value={"https://github.com/" + r.fullName}>{r.account}/{r.fullName}{r.private ? " · private" : ""}</option>)}
+              <option value="">{tr("Choose a repository you installed the app on")}</option>
+              {repoOptions.map((r) => <option key={r.fullName} value={"https://github.com/" + r.fullName}>{r.fullName}{r.private ? ` · ${tr("private")}` : ""}</option>)}
             </select>
           </label>
         )}
-        {mode === "git" && repoOptions.length === 0 && (
+        {mode === "git" && (
           <label className="field">
-            <span>Repository URL</span>
+            <span>{tr("Repository URL")}</span>
             <input className="mono" value={repoUrl} onChange={(e) => setRepoUrl(e.target.value)} placeholder="https://github.com/you/your-app" />
           </label>
         )}
-        {mode === "git" && repoOptions.length > 0 && (
+        {mode === "git" && (
           <label className="field">
-            <span>Branch <span className="muted">(defaults to the repository default)</span></span>
+            <span>{tr("Branch")} <span className="muted">{tr("(defaults to the repository default)")}</span></span>
             <input className="mono" value={branch} onChange={(e) => setBranch(e.target.value)} placeholder="main" />
           </label>
         )}
@@ -328,25 +260,25 @@ export function DeployModal({
               <Icon.box size={20} />
               <div>
                 <strong>{file.name}</strong>
-                <div className="muted">{sizeLabel} — click to choose another</div>
+                <div className="muted">{sizeLabel} {tr("— click to choose another")}</div>
               </div>
             </div>
           ) : (
             <div className="dropzone-file">
               <Icon.upload size={22} />
               <div>
-                <strong>Drop your project here</strong>
-                <div className="muted">or click to browse</div>
+                <strong>{tr("Drop your project here")}</strong>
+                <div className="muted">{tr("or click to browse")}</div>
               </div>
             </div>
           )}
         </div>
         )}
-        {error && <div className="alert alert-error"><Icon.alert size={16} /><span>{error}</span></div>}
+        {error && <div className="alert alert-error"><Icon.alert size={16} /><span>{errorText(error)}</span></div>}
         <div className="modal-actions">
-          <button className="btn btn-ghost" onClick={onClose} disabled={busy}>Cancel</button>
+          <button className="btn btn-ghost" onClick={onClose} disabled={busy}>{tr("Cancel")}</button>
           <button className="btn btn-primary" onClick={upload} disabled={(mode === "upload" ? !file : !repoUrl.trim()) || busy}>
-            <Icon.rocket size={14} /> {busy ? "Deploying…" : "Deploy"}
+            <Icon.rocket size={14} /> {busy ? tr("Deploying…") : tr("Deploy")}
           </button>
         </div>
       </div>
@@ -375,11 +307,11 @@ export function usePolling<T>(load: () => Promise<T>, deps: unknown[], intervalM
 }
 
 export function duration(d: Deployment): string {
-  if (!d.finishedAt) return d.status === "running" ? "" : "in progress";
+  if (!d.finishedAt) return d.status === "running" ? "" : tr("in progress");
   const ms = new Date(d.finishedAt).getTime() - new Date(d.createdAt).getTime();
-  if (ms < 1000) return "<1s";
-  if (ms < 60000) return `${Math.round(ms / 1000)}s`;
-  return `${Math.floor(ms / 60000)}m ${Math.round((ms % 60000) / 1000)}s`;
+  if (ms < 1000) return tr("<1s");
+  if (ms < 60000) return tr("{seconds}s", { seconds: Math.round(ms / 1000) });
+  return tr("{minutes}m {seconds}s", { minutes: Math.floor(ms / 60000), seconds: Math.floor((ms % 60000) / 1000) });
 }
 
 export { relativeTime };

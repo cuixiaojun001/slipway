@@ -54,7 +54,7 @@ func (d *Deployer) Deploy(ctx context.Context, req api.DeployRequest) (string, e
 	if req.MarkDeploying != nil {
 		req.MarkDeploying()
 	}
-	return image, d.applyAndWait(ctx, req.Project, image, req.Detect.Port, req.Logs)
+	return image, d.applyAndWait(ctx, req.Project, image, req.Detect.Port, req.Logs, req.DeploymentID, false)
 }
 
 // Rollback re-applies an image that was built by an earlier deployment.
@@ -62,7 +62,7 @@ func (d *Deployer) Rollback(ctx context.Context, req api.RollbackRequest) error 
 	if req.MarkDeploying != nil {
 		req.MarkDeploying()
 	}
-	return d.applyAndWait(ctx, req.Project, req.Image, req.Port, req.Logs)
+	return d.applyAndWait(ctx, req.Project, req.Image, req.Port, req.Logs, req.DeploymentID, req.PreservePending)
 }
 
 // Delete removes the Application and the project namespace, which cascades the rest.
@@ -72,11 +72,21 @@ func (d *Deployer) Delete(ctx context.Context, project *store.Project) error {
 
 // applyAndWait wires env, ingress and the Application, then waits until the new pods
 // actually receive traffic rather than trusting the previous endpoints.
-func (d *Deployer) applyAndWait(ctx context.Context, project *store.Project, image string, port int, logs *api.LogBuffer) error {
+func (d *Deployer) applyAndWait(ctx context.Context, project *store.Project, image string, port int, logs *api.LogBuffer, deploymentID int64, preservePending bool) error {
 	ns := naming.Namespace(project.ID)
-	before := d.kube.DeploymentGeneration(ctx, ns, deploy.ComponentName)
 
-	envKeys, err := d.kube.EnsureEnvSecret(ctx, project.ID, d.store)
+	state, err := d.store.Runtime(ctx, project.ID)
+	if err != nil {
+		return fmt.Errorf("load runtime: %w", err)
+	}
+	runtime := state.Draft
+	if preservePending {
+		runtime = state.Applied
+	}
+	if runtime.Port > 0 {
+		port = runtime.Port
+	}
+	envKeys, err := d.kube.EnsureEnvSecret(ctx, project.ID, d.store, preservePending)
 	if err != nil {
 		return fmt.Errorf("env secret: %w", err)
 	}
@@ -84,13 +94,18 @@ func (d *Deployer) applyAndWait(ctx context.Context, project *store.Project, ima
 	if err := d.kube.EnsureIngress(ctx, ns, host, deploy.ComponentName, port, d.cfg.IngressClass, d.cfg.TLS); err != nil {
 		return fmt.Errorf("ensure ingress: %w", err)
 	}
+	if err := d.kube.runtimeClaims(ctx, ns, runtime.Claims, runtime.Replicas, true); err != nil {
+		return err
+	}
 	app, err := deploy.Application(deploy.AppSpec{
-		ProjectID:   project.ID,
-		ProjectName: project.Name,
-		Image:       image,
-		Port:        port,
-		EnvSecret:   naming.EnvSecretName(project.ID),
-		EnvKeys:     envKeys,
+		Runtime:      &runtime,
+		DeploymentID: deploymentID,
+		ProjectID:    project.ID,
+		ProjectName:  project.Name,
+		Image:        image,
+		Port:         port,
+		EnvSecret:    naming.EnvSecretName(project.ID),
+		EnvKeys:      envKeys,
 	})
 	if err != nil {
 		return err
@@ -102,13 +117,42 @@ func (d *Deployer) applyAndWait(ctx context.Context, project *store.Project, ima
 	if err := d.kube.WaitForApplication(ctx, ns, naming.AppName(project.Name), 10*time.Minute, logs); err != nil {
 		return err
 	}
-	if err := d.kube.WaitForRollout(ctx, ns, deploy.ComponentName, before, 10*time.Minute); err != nil {
+	if err := d.kube.WaitForRollout(ctx, ns, deploy.ComponentName, deploymentID, 10*time.Minute); err != nil {
 		return err
 	}
 	if err := d.kube.WaitForEndpoints(ctx, ns, deploy.ComponentName, 5*time.Minute); err != nil {
 		return err
 	}
-	return d.store.UpsertDomain(ctx, project.ID, host, d.cfg.TLS)
+	if len(runtime.Domains) > 0 || len(state.Applied.Domains) > 0 {
+		if err := d.ensureAdditionalIngress(ctx, ns, runtime.Domains); err != nil {
+			return fmt.Errorf("ensure custom domains: %w", err)
+		}
+	}
+	if err := d.store.UpsertDomain(ctx, project.ID, host, d.cfg.TLS); err != nil {
+		return err
+	}
+	if !preservePending && len(state.Changes()) > 0 {
+		prior := state.Applied.Secrets
+		state.Applied = runtime
+		if err := d.store.SaveRuntime(ctx, project.ID, state); err != nil {
+			return fmt.Errorf("save deployed runtime: %w", err)
+		}
+		for _, v := range prior {
+			retained := false
+			for _, next := range runtime.Secrets {
+				if next.Ref == v.Ref {
+					retained = true
+					break
+				}
+			}
+			if !retained {
+				if err := d.DeleteRuntimeSecret(ctx, project.ID, v.Ref); err != nil {
+					logs.Printf("could not remove an obsolete runtime secret")
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // prepareContext returns the Dockerfile to build, generating one when the project has none.

@@ -4,6 +4,9 @@ metadata:
   name: slipway-server
 rules:
   - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["get", "create"]
+  - apiGroups: [""]
     resources: ["namespaces"]
     verbs: ["create", "get", "list", "watch", "delete"]
   - apiGroups: [""]

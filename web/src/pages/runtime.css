@@ -1,0 +1,44 @@
+.rt-settings { min-width: 0; }
+.rt-head, .rt-row, .rt-tools { display: flex; align-items: center; gap: 12px; justify-content: space-between; }
+.rt-head h2 { margin: 0; }
+.rt-settings > p { margin: 5px 0 18px; font-size: 13px; }
+.rt-sheet { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+.rt-row { padding: 15px 18px; font-size: 14px; }
+.rt-row + .rt-row { border-top: 1px solid var(--border); }
+.rt-row > :first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.rt-row strong, .rt-pairs strong { font-weight: 500; }
+.rt-row .muted { font-size: 13px; margin-top: 2px; }
+.rt-tools { gap: 4px; flex-shrink: 0; }
+.rt-icon { width: 32px; height: 32px; flex: 0 0 auto; border: 0; background: none; display: grid; place-items: center; border-radius: 7px; color: var(--muted); cursor: pointer; }
+.rt-icon:hover { color: var(--fg); background: var(--soft); }
+.rt-remove:hover { color: var(--red); }
+.rt-empty { text-align: center; color: var(--muted); padding: 36px 16px; }
+.rt-code { padding: 18px; margin: 0; line-height: 1.65; overflow: auto; max-height: 70vh; }
+.rt-pairs { padding: 18px; display: grid; grid-template-columns: 35% 1fr; gap: 14px; overflow-wrap: anywhere; }
+.rt-pair { display: contents; }
+.rt-pairs span { color: var(--muted); }
+.rt-dialog { color: var(--fg); padding: 0; width: min(510px, calc(100vw - 24px)); max-width: none; max-height: none; border: 1px solid var(--border); background: var(--card); border-radius: 14px; box-shadow: 0 15px 50px #0002; }
+.rt-dialog::backdrop { background: #0006; }
+.rt-dialog form { display: flex; flex-direction: column; max-height: calc(100dvh - 32px); }
+.rt-dialog form > .rt-head { padding: 14px 20px 10px; }
+.rt-fields { display: flex; flex-direction: column; gap: 14px; padding: 8px 20px 18px; margin: 0; min-width: 0; border: 0; overflow-y: auto; overscroll-behavior: contain; }
+.rt-fields label { display: grid; gap: 7px; min-width: 0; font-size: 13px; }
+.rt-fields input, .rt-fields select, .rt-fields textarea { width: 100%; }
+.rt-fields input:read-only { color: var(--muted); background: var(--card-2); }
+.rt-fields small { color: var(--muted); font-size: 12.5px; }
+.rt-fields textarea { min-height: 70px; resize: vertical; background: var(--input); color: var(--fg); border: 1px solid var(--border); padding: 10px; border-radius: 8px; font: 13px/1.5 ui-monospace, monospace; }
+.rt-fields > .btn { align-self: flex-start; flex-shrink: 0; }
+.rt-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.rt-file { padding: 12px; display: grid; gap: 10px; border: 1px solid var(--border); border-radius: 9px; }
+.rt-file .rt-head { align-items: flex-end; }
+.rt-file .rt-head label { flex: 1; }
+.rt-footer { border-top: 1px solid var(--border); padding: 14px 20px; }
+.rt-footer .rt-tools { justify-content: flex-end; gap: 8px; }
+.rt-footer .error-text { font-size: 13px; }
+@media (max-width: 520px) {
+  .rt-grid { grid-template-columns: 1fr; }
+  .rt-row { padding: 13px; gap: 4px; }
+  .rt-row .rt-tools { gap: 0; }
+  .rt-dialog form > .rt-head, .rt-fields, .rt-footer { padding-inline: 15px; }
+  .rt-fields input, .rt-fields select, .rt-fields textarea { font-size: 16px; }
+}

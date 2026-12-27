@@ -1,0 +1,112 @@
+.project-main { padding: 0 clamp(32px,4.8vw,86px) 40px; }
+.application-view { max-width: 1080px; margin: auto; min-width: 0; }
+.app-hero, .app-identity, .title-line, .app-tabs, .setting-link, .back-page, .env-tools { display: flex; align-items: center; min-width: 0; }
+.app-hero { gap: 22px; justify-content: space-between; padding: 36px 0 18px; }
+.app-identity { gap: 15px; }
+.app-identity h1 { font-size: 29px; line-height: 1.25; font-weight: 645; letter-spacing: -.044em; }
+.title-line { gap: 13px; }
+.health { font-size: 12px; display: inline-flex; font-weight: 500; align-items: center; gap: 6px; line-height: 21px; white-space: nowrap; color: var(--muted); background: var(--hover); border-radius: 30px; padding: 1px 9px; flex: none; }
+.health i, .env-key i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.health-running { color: light-dark(#187351,#64dba8); background: light-dark(#eaf8f1,#143529); }
+.health-running i { background: light-dark(#139c6a,#53dca0); }
+.health-building, .health-deploying { color: var(--amber); }
+.health-failed { color: var(--red); }
+.app-link { font-size: 14px; gap: 6px; color: var(--muted); margin-top: 3px; }
+.app-link a:hover, .back-page:hover { color: var(--fg); }
+.app-link .icon-button { width: 23px; height: 23px; color: var(--muted); }
+.app-actions { gap: 10px; flex: none; }
+.app-actions .btn { height: 37px; font-size: 13.5px; }
+.app-actions .repo-icon { width: 38px; }
+.app-tabs { border-bottom: 1px solid var(--border); gap: 29px; margin-bottom: 26px; overflow-x: auto; scrollbar-width: none; }
+.app-tabs a { display: flex; align-items: center; height: 44px; white-space: nowrap; flex: none; padding-inline: 1px; color: var(--muted); font-size: 14px; font-weight: 490; border-bottom: 2px solid transparent; letter-spacing: -.01em; }
+.app-tabs a:focus-visible { outline-offset: -3px; border-radius: 4px; }
+.app-tabs a:hover,.app-tabs a[aria-current] { color: var(--fg); }
+.app-tabs a[aria-current] { border-color: var(--fg); font-weight: 560; }
+.application-view .small-only { display: none; }
+.app-pending { padding: 12px 14px; border: 1px solid var(--border); margin-bottom: 20px; border-radius: 9px; font-size: 13px; background: var(--bg); }
+.app-pending button { color: var(--blue); gap: 3px; }
+.app-notice { position: fixed; right: 20px; bottom: 24px; z-index: 48; max-width: min(410px, calc(100vw - 40px)); padding: 12px 17px; border-radius: 9px; box-shadow: var(--shadow); background: var(--panel); overflow-wrap: anywhere; pointer-events: none; }
+.settings-group { margin: 24px 0 30px; }
+.settings-group h3 { font-size: 16px; font-weight: 570; margin-bottom: 10px; }
+.setting-link { gap: 14px; min-height: 54px; padding: 8px 4px 8px 1px; }
+.setting-link + .setting-link { border-top: 1px solid var(--thin); }
+.setting-link .cut { max-width: 50%; font-size: 13px; }
+.setting-link:hover { background: var(--hover); }
+.setting-link > svg { color: var(--muted); }
+.settings-page { max-width: 900px; margin: 0 auto; }
+.settings-page .back-page { margin-bottom: 0; }
+.back-page { font-weight: 500; gap: 6px; color: var(--muted); font-size: 13px; margin-bottom: 18px; width: fit-content; }
+.settings-end { font-size: 13px; }
+.settings-page .card, .application-view .card { overflow-wrap: anywhere; }
+.console .kv-list > div { min-width: 0; }
+.console .inline-form, .console .card-actions, .console .modal-actions { flex-wrap: wrap; }
+.console .inline-form > * { max-width: 100%; }
+.console .modal { max-height: calc(100dvh - 40px); overflow-y: auto; }
+.console-dialog { padding: 0; border: 0; background: var(--panel); color: var(--fg); width: min(465px, calc(100vw - 28px)); max-width: none; max-height: calc(100dvh - 32px); border-radius: 14px; box-shadow: var(--shadow); }
+.console-dialog::backdrop { background: #0005; }
+.console-dialog > div { padding: 20px 22px; overflow-wrap: anywhere; }
+.console-dialog .spread { margin-bottom: 16px; }
+.console-dialog h2 { margin: 0; }
+.console-dialog .button { flex: none; }
+.console-dialog p { color: var(--muted); font-size: 13px; }
+.console-dialog textarea { resize: vertical; font: 13px/1.5 ui-monospace, monospace; border: 1px solid var(--border); background: var(--input); color: var(--fg); border-radius: 8px; width: 100%; padding: 10px 12px; }
+.dialog-project { margin-bottom: 12px; }
+.change-list { padding: 12px 12px 12px 30px; background: var(--hover); border-radius: 8px; font: 13px/1.8 ui-monospace, monospace; }
+.env-section h2 { margin: 0; }
+.env-section > p { font-size: 13px; margin: 5px 0 18px; }
+.env-list { border: 1px solid var(--border); border-radius: 12px; }
+.env-list > p { text-align: center; margin: 0; padding: 36px 12px; }
+.env-row { padding: 12px 16px; display: grid; grid-template-columns: 1fr 1.4fr auto; align-items: center; gap: 14px; min-height: 60px; }
+.env-row + .env-row { border-top: 1px solid var(--thin); }
+.env-tools { gap: 4px; }
+.env-tools button:last-child:hover { color: var(--red); }
+.env-key, .env-value { min-width: 0; overflow-wrap: anywhere; font: 13px/1.6 ui-monospace, monospace; white-space: pre-wrap; }
+.env-value { color: var(--muted); }
+.env-key i { display: inline-block; margin-left: 8px; color: var(--violet); }
+.masked-value { -webkit-text-security: disc; }
+@container (max-width: 900px) {
+  .project-main { padding-inline: 30px; }
+}
+@container (max-width: 740px) {
+  .project-main { padding-inline: 18px; }
+  .app-hero { padding: 25px 0 14px; gap: 12px; }
+  .app-identity .project-symbol { width: 40px !important; height: 40px !important; }
+  .app-identity h1 { font-size: 24px; }
+  .app-identity, .title-line { gap: 10px; }
+  .app-link { margin-top: 0; font-size: 13px; }
+  .app-tabs { justify-content: space-between; gap: 10px; margin-bottom: 20px; }
+  .app-tabs a { font-size: 13px; }
+}
+@container (max-width: 570px) {
+  .application-view .wide-only { display: none; }
+  .application-view .small-only { display: flex; }
+  .app-hero { padding: 22px 0 12px; }
+  .app-actions { gap: 6px; }
+  .app-actions .btn { height: 34px; width: 34px; padding: 0; }
+  .app-actions .btn-primary { width: auto; padding-inline: 9px; gap: 5px; font-size: 12px; }
+  .health { font-size: 10.5px; line-height: 18px; padding: 0 6px; gap: 4px; }
+  .app-identity h1 { font-size: 22px; }
+  .env-row { padding: 12px; grid-template-columns: minmax(0,1fr) auto; gap: 5px 10px; }
+  .env-tools { grid-column: 2; grid-row: 1 / span 2; gap: 0; }
+  .env-value { grid-column: 1; }
+  .console-dialog > div { padding: 15px; }
+}
+@container (max-width: 425px) {
+  .app-tabs a { font-size: 12.5px; padding: 0; }
+  .app-tabs { gap: 8px; }
+  .app-identity .project-symbol { display: none; }
+  .app-actions .btn-primary svg { display: none; }
+}
+@container (max-width: 375px) {
+  .project-main { padding-inline: 13px; }
+  .app-tabs a { font-size: 11.5px; }
+  .app-tabs { gap: 4px; }
+  .app-identity h1 { font-size: 19px; }
+  .title-line { gap: 5px; }
+}
+@container (max-width: 355px) {
+  .app-tabs a { font-size: 11px; letter-spacing: -.04em; }
+  .app-actions { gap: 4px; }
+  .app-hero { gap: 6px; }
+  .health { padding-inline: 4px; }
+}

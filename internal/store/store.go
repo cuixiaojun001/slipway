@@ -51,7 +51,7 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	for _, c := range [][3]string{{"projects", "repo", "TEXT NOT NULL DEFAULT ''"}, {"projects", "auto_deploy", "INTEGER NOT NULL DEFAULT 0"}, {"projects", "branch", "TEXT NOT NULL DEFAULT ''"}} {
+	for _, c := range [][3]string{{"projects", "repo", "TEXT NOT NULL DEFAULT ''"}, {"projects", "auto_deploy", "INTEGER NOT NULL DEFAULT 0"}, {"projects", "branch", "TEXT NOT NULL DEFAULT ''"}, {"projects", "personal_owner", "TEXT NOT NULL DEFAULT ''"}} {
 		if err := addColumnIfMissing(ctx, db, c[0], c[1], c[2]); err != nil {
 			db.Close()
 			return nil, err
@@ -109,21 +109,22 @@ func parseTime(s string) time.Time {
 }
 
 type Project struct {
-	ID         int64
-	Name       string
-	Repo       string // linked GitHub repository as owner/name, empty when none
-	Branch     string // branch to build for linked repositories; empty means the default branch
-	AutoDeploy bool
-	CreatedAt  time.Time
+	PersonalOwner string // personal workspace owner, empty for the shared workspace
+	ID            int64
+	Name          string
+	Repo          string // linked GitHub repository as owner/name, empty when none
+	Branch        string // branch to build for linked repositories; empty means the default branch
+	AutoDeploy    bool
+	CreatedAt     time.Time
 }
 
-const projectCols = `id, name, repo, branch, auto_deploy, created_at`
+const projectCols = `id, name, repo, branch, auto_deploy, created_at, personal_owner`
 
 func scanProject(row scanner) (*Project, error) {
 	var p Project
 	var created string
 	var auto int
-	if err := row.Scan(&p.ID, &p.Name, &p.Repo, &p.Branch, &auto, &created); err != nil {
+	if err := row.Scan(&p.ID, &p.Name, &p.Repo, &p.Branch, &auto, &created, &p.PersonalOwner); err != nil {
 		return nil, mapErr(err)
 	}
 	p.AutoDeploy = auto != 0
@@ -146,9 +147,13 @@ func (s *Store) FindProjectByRepo(ctx context.Context, repo string) (*Project, e
 }
 
 func (s *Store) CreateProject(ctx context.Context, name string) (*Project, error) {
-	p := &Project{Name: name, CreatedAt: time.Now()}
+	return s.CreateProjectInWorkspace(ctx, name, "")
+}
+
+func (s *Store) CreateProjectInWorkspace(ctx context.Context, name, personalOwner string) (*Project, error) {
+	p := &Project{Name: name, CreatedAt: time.Now(), PersonalOwner: personalOwner}
 	res, err := s.db.ExecContext(ctx,
-		`INSERT INTO projects (name, created_at) VALUES (?, ?)`, name, formatTime(p.CreatedAt))
+		`INSERT INTO projects (name, created_at, personal_owner) VALUES (?, ?, ?)`, name, formatTime(p.CreatedAt), personalOwner)
 	if err != nil {
 		return nil, err
 	}

@@ -1,3 +1,5 @@
+import { locale, tr } from "./i18n";
+
 const TOKEN_KEY = "slipway.token";
 
 export function getToken(): string {
@@ -25,7 +27,7 @@ export type GitHubSource = { configured: boolean; clientId: string; org: string;
 
 let authMode: "unknown" | "account" | "token" = "unknown";
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+export async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = {};
   if (authMode === "token") headers["Authorization"] = `Bearer ${getToken()}`;
   let payload: BodyInit | undefined;
@@ -62,6 +64,11 @@ export type Project = {
   status: Status;
   tls: boolean;
   hasDatabase: boolean;
+  personal: boolean;
+  usage: { deployments: number; succeeded: number; failed: number; seconds: number };
+  gitUrl?: string;
+  pendingEnv?: string[];
+  pendingRuntime?: string[];
   createdAt: string;
   framework?: string;
   deployedAt?: string;
@@ -132,7 +139,7 @@ export const api = {
 
   projects: () => request<Project[]>("GET", "/projects"),
   project: (name: string) => request<Project>("GET", `/projects/${name}`),
-  createProject: (name: string) => request<Project>("POST", "/projects", { name }),
+  createProject: (name: string, personal = false) => request<Project>("POST", "/projects", { name, personal }),
   deployments: (name: string) => request<Deployment[]>("GET", `/projects/${name}/deployments`),
   recentDeployments: (limit = 8) => request<Deployment[]>("GET", `/deployments?limit=${limit}`),
   deploy: (name: string, file: File) => {
@@ -147,9 +154,11 @@ export const api = {
     request<{ postUrl: string; state: string; manifest: Record<string, unknown> }>("POST", "/github/setup/start", { name }),
   githubDisconnect: () => request<void>("DELETE", "/github/setup"),
   linkRepo: (name: string, repo: string, branch: string, autoDeploy: boolean, deploy = true) =>
-    request<Deployment | { linked: string }>("POST", `/projects/${name}/repo`, { repo, branch, autoDeploy, deploy }),
+    request<Deployment | { linked: string; error?: string }>("POST", `/projects/${name}/repo`, { repo, branch, autoDeploy, deploy }),
   unlinkRepo: (name: string) => request<void>("DELETE", `/projects/${name}/repo`),
 
+  redeploy: (name: string, deploymentId: number) =>
+    request<Deployment>("POST", `/projects/${name}/redeploy`, { toDeploymentId: deploymentId }),
   rollback: (name: string, toDeploymentId?: number) =>
     request<Deployment>("POST", `/projects/${name}/rollback`, toDeploymentId ? { toDeploymentId } : {}),
   deleteProject: (name: string) => request<void>("DELETE", `/projects/${name}?confirm=true`),
@@ -157,6 +166,9 @@ export const api = {
   env: (name: string) => request<EnvVar[]>("GET", `/projects/${name}/env`),
   setEnv: (name: string, key: string, value: string) =>
     request<void>("PUT", `/projects/${name}/env/${encodeURIComponent(key)}`, { value }),
+  editEnv: (name: string, previous: string, key: string, value: string) =>
+    request<void>("PATCH", `/projects/${name}/env/${encodeURIComponent(previous)}`, { key, value }),
+  discardEnv: (name: string) => request<void>("DELETE", `/projects/${name}/env-changes`),
   deleteEnv: (name: string, key: string) =>
     request<void>("DELETE", `/projects/${name}/env/${encodeURIComponent(key)}`),
 
@@ -174,7 +186,7 @@ export async function streamLogs(
   if (authMode === "token") headers["Authorization"] = `Bearer ${getToken()}`;
   const res = await fetch(API_BASE + logsUrl, { headers, signal: abort, credentials: "same-origin" });
   if (!res.ok || !res.body) {
-    throw new ApiError(res.status, `cannot read logs (${res.status})`);
+    throw new ApiError(res.status, tr("The server answered {status}.", { status: res.status }));
   }
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
@@ -198,14 +210,15 @@ export async function streamLogs(
 }
 
 // navigate does client-side routing without a router library.
-export function navigate(to: string) {
-  window.history.pushState(null, "", to);
+export function navigate(to: string, state?: unknown) {
+  window.history.pushState(state ?? null, "", to);
+  window.scrollTo(0, 0);
   window.dispatchEvent(new Event("popstate"));
 }
 
 export function relativeTime(iso: string): string {
   const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "unknown";
+  if (Number.isNaN(date.getTime())) return tr("unknown");
   const diff = (date.getTime() - Date.now()) / 1000;
   const abs = Math.abs(diff);
   const units: [number, Intl.RelativeTimeFormatUnit][] = [
@@ -225,5 +238,5 @@ export function relativeTime(iso: string): string {
       break;
     }
   }
-  return new Intl.RelativeTimeFormat(undefined, { numeric: "auto" }).format(Math.round(diff / divisor), unit);
+  return new Intl.RelativeTimeFormat(locale(), { numeric: "auto" }).format(Math.round(diff / divisor), unit);
 }

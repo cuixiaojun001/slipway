@@ -3,8 +3,10 @@ package deployer
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -18,6 +20,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/cuixiaojun001/slipway/internal/api"
+	"github.com/cuixiaojun001/slipway/internal/deploy"
 	"github.com/cuixiaojun001/slipway/internal/naming"
 	"github.com/cuixiaojun001/slipway/internal/store"
 )
@@ -65,12 +68,16 @@ func (k *Kube) EnsureNamespace(ctx context.Context, name string) error {
 
 // EnsureEnvSecret materialises the project's env Secret from its bindings and returns the keys.
 // Literal bindings are copied as they are; service bindings copy every key of the referenced Secret.
-func (k *Kube) EnsureEnvSecret(ctx context.Context, projectID int64, st *store.Store) ([]string, error) {
+func (k *Kube) EnsureEnvSecret(ctx context.Context, projectID int64, st *store.Store, preservePending bool) ([]string, error) {
 	ns := naming.Namespace(projectID)
 	if err := k.EnsureNamespace(ctx, ns); err != nil {
 		return nil, err
 	}
-	bindings, err := st.ListEnvBindings(ctx, projectID)
+	load := st.ListEnvBindings
+	if preservePending {
+		load = st.AppliedEnvBindings
+	}
+	bindings, err := load(ctx, projectID)
 	if err != nil {
 		return nil, err
 	}
@@ -206,40 +213,36 @@ func readyMessage(obj *unstructured.Unstructured) string {
 	return "Ready condition missing"
 }
 
-// DeploymentGeneration returns the workload's current generation, or 0 before it exists.
-func (k *Kube) DeploymentGeneration(ctx context.Context, ns, name string) int64 {
-	dep, err := k.client.AppsV1().Deployments(ns).Get(ctx, name, metav1.GetOptions{})
-	if err != nil {
-		return 0
+// A healthy previous revision must not clear pending settings or release Secrets
+// while KubeVela is still reconciling the requested pod template.
+func rolloutReady(dep *appsv1.Deployment, deploymentID int64) bool {
+	if dep.Spec.Replicas == nil || dep.Spec.Template.Annotations[deploy.DeploymentIDAnnotation] != strconv.FormatInt(deploymentID, 10) {
+		return false
 	}
-	return dep.Generation
+	desired := *dep.Spec.Replicas
+	return desired > 0 && dep.Status.ObservedGeneration >= dep.Generation &&
+		dep.Status.Replicas == desired && dep.Status.UpdatedReplicas == desired &&
+		dep.Status.AvailableReplicas == desired
 }
 
-// WaitForRollout waits for the rollout triggered by the apply to finish. When the manifest
-// did not change the generation stays put, and the already running pods keep serving.
-func (k *Kube) WaitForRollout(ctx context.Context, ns, name string, before int64, timeout time.Duration) error {
-	deadline := time.Now().Add(timeout)
-	started := time.Now()
-	for time.Now().Before(deadline) {
-		dep, err := k.client.AppsV1().Deployments(ns).Get(ctx, name, metav1.GetOptions{})
-		if err == nil {
-			if dep.Generation == before {
-				if time.Since(started) > 15*time.Second {
-					return nil
-				}
-			} else if dep.Status.ObservedGeneration >= dep.Generation &&
-				dep.Status.UpdatedReplicas == *dep.Spec.Replicas &&
-				dep.Status.AvailableReplicas == *dep.Spec.Replicas {
-				return nil
-			}
+// WaitForRollout waits for the exact requested deployment, even on a same-image redeploy.
+func (k *Kube) WaitForRollout(ctx context.Context, ns, name string, deploymentID int64, timeout time.Duration) error {
+	poll, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	for {
+		dep, err := k.client.AppsV1().Deployments(ns).Get(poll, name, metav1.GetOptions{})
+		if err == nil && rolloutReady(dep, deploymentID) {
+			return nil
 		}
 		select {
-		case <-ctx.Done():
-			return ctx.Err()
+		case <-poll.Done():
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return fmt.Errorf("timed out waiting for rollout %d of %s/%s", deploymentID, ns, name)
 		case <-time.After(3 * time.Second):
 		}
 	}
-	return fmt.Errorf("timed out waiting for rollout of %s/%s", ns, name)
 }
 
 // DeleteProject removes the Application and then the namespace, which cascades every
