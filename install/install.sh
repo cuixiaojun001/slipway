@@ -398,6 +398,26 @@ for d in slipway-buildkit slipway-server slipway-dex; do
 done
 kubectl -n slipway rollout status statefulset/slipway-postgres --timeout=600s
 
+# A Ready pod can still receive a 503 through Traefik while it refreshes its
+# endpoints. Probe read-only routes before anyone submits the one-time setup.
+# The all-in-one supervisor checks its own localhost routes inside the container.
+if [ "$LOCAL" -eq 0 ]; then
+  log "waiting for the API and Dex ingress routes"
+  probe() { curl --noproxy '*' --max-time 4 -fsS "$1"; }
+  routes_ready() {
+    probe "$PUBLIC_API_URL/auth/status" | grep -Eq '"login":[[:space:]]*true' || return 1
+    local issuer
+    issuer="$(probe "$DEX_ISSUER/.well-known/openid-configuration" | sed -n 's/.*"issuer":[[:space:]]*"\([^"]*\)".*/\1/p')" || return 1
+    [ "$issuer" = "$DEX_ISSUER" ]
+  }
+  n=0
+  until routes_ready; do
+    n=$((n+1))
+    [ "$n" -lt 60 ] || die "ingress not ready; check DNS, Traefik and TLS for $PUBLIC_API_URL and $DEX_ISSUER"
+    sleep 2
+  done
+fi
+
 if [ "$SKIP_CLI" -eq 0 ] && ! command -v slipway >/dev/null 2>&1; then
   ARCH="$(uname -m)"; case "$ARCH" in x86_64) ARCH=amd64 ;; aarch64) ARCH=arm64 ;; esac
   if curl --retry 3 -fsSL "${GITHUB_PROXY}https://github.com/cuixiaojun001/slipway/releases/latest/download/slipway_linux_$ARCH" -o "$TMP/slipway"; then

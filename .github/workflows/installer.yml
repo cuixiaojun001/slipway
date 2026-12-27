@@ -44,6 +44,7 @@ jobs:
         run: |
           IP="$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')"
           api="http://api.$IP.nip.io"
+          curl -fsS "$api/auth/status" | jq -e '.login == true and .needsSetup == true'
           printf '{"email":"installer@example.com","password":"%s"}' "$(openssl rand -hex 24)" |
             curl -fsS -H 'Content-Type: application/json' --data-binary @- "$api/auth/setup"
           curl -fsS -X PUT -H "Authorization: Bearer $AUTOMATION_TOKEN" -H 'Content-Type: application/json' \
@@ -92,9 +93,10 @@ jobs:
       - name: Collect diagnostics on failure
         if: failure()
         run: |
-          kubectl -n slipway get pods -o wide || true
+          kubectl -n slipway get pods,ingress,endpointslices -o wide || true
           kubectl -n slipway get events --sort-by=.lastTimestamp | tail -n 40 || true
-          for d in slipway-server slipway-buildkit slipway-postgres; do
-            kubectl -n slipway logs "deployment/$d" --tail=50 || true
+          for workload in deployment/slipway-server deployment/slipway-buildkit deployment/slipway-dex statefulset/slipway-postgres; do
+            kubectl -n slipway logs "$workload" --tail=50 || true
           done
+          kubectl -n kube-system logs deployment/traefik --tail=30 || true
           sudo journalctl -u k3s --no-pager -n 60 || true

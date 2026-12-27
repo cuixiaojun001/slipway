@@ -19,7 +19,27 @@ set -eu
 tool=${0##*/}
 case "$tool" in
   id) echo 0 ;;
-  curl|apt-get|install) echo "unexpected $tool" >&2; exit 1 ;;
+  apt-get|install) echo "unexpected $tool" >&2; exit 1 ;;
+  sleep) echo "$*" >> "$OUT/sleeps" ;;
+  curl)
+    url=${!#}
+    echo "$url" >> "$OUT/probes"
+    case "$url" in
+      */auth/status)
+        if [[ ! -e "$OUT/ready" ]]; then
+          touch "$OUT/ready"
+          echo 'curl: (22) HTTP 503' >&2
+          exit 22
+        fi
+        echo '{"login":true,"needsSetup":true}' ;;
+      */.well-known/openid-configuration)
+        if [[ -f "$OUT/stale" ]]; then
+          echo '{"issuer":"http://dex.localhost"}'
+        else
+          printf '{"issuer": "%s"}\n' "${url%/.well-known/openid-configuration}"
+        fi ;;
+      *) echo "unexpected probe $url" >&2; exit 1 ;;
+    esac ;;
   ctr) echo "$*" >> "$OUT/imports" ;;
   vela)
     if [[ "$3" != cert-manager ]]; then
@@ -50,7 +70,7 @@ esac
 func installerCommand(t *testing.T, args ...string) (*exec.Cmd, string) {
 	t.Helper()
 	dir := t.TempDir()
-	for _, name := range []string{"id", "curl", "apt-get", "install", "ctr", "kubectl", "vela"} {
+	for _, name := range []string{"id", "curl", "sleep", "apt-get", "install", "ctr", "kubectl", "vela"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(fakeTool), 0755); err != nil {
 			t.Fatal(err)
 		}
@@ -128,17 +148,36 @@ func TestInstaller(t *testing.T) {
 				}
 			}
 			if tc.name == "bundled" {
+				if _, err := os.Stat(filepath.Join(dir, "probes")); !os.IsNotExist(err) {
+					t.Fatal("the container supervisor checks localhost routes separately")
+				}
 				if backends["localhost/"] != "slipway-server" || backends["localhost/dex"] != "slipway-dex" || len(ingress.Spec.TLS) != 0 {
 					t.Errorf("unexpected local routes: %v", backends)
 				}
 				if got := readOutput(t, dir, "imports"); got != "-n k8s.io images import install.sh\n" {
 					t.Errorf("unexpected import: %q", got)
 				}
-			} else if backends["dex.apps.example.com/"] != "slipway-dex" || len(ingress.Spec.TLS) != 1 ||
-				strings.Join(ingress.Spec.TLS[0].Hosts, ",") != "api.apps.example.com,slipway.apps.example.com,dex.apps.example.com" {
-				t.Errorf("unexpected HTTPS routes: %v, TLS: %v", backends, ingress.Spec.TLS)
+			} else {
+				if backends["dex.apps.example.com/"] != "slipway-dex" || len(ingress.Spec.TLS) != 1 ||
+					strings.Join(ingress.Spec.TLS[0].Hosts, ",") != "api.apps.example.com,slipway.apps.example.com,dex.apps.example.com" {
+					t.Errorf("unexpected HTTPS routes: %v, TLS: %v", backends, ingress.Spec.TLS)
+				}
+				if got := readOutput(t, dir, "probes"); got != strings.Repeat(tc.url+"/auth/status\n", 2)+"https://dex.apps.example.com/.well-known/openid-configuration\n" {
+					t.Errorf("expected a read-only retry after HTTP 503 followed by Dex discovery, got %q", got)
+				}
 			}
 		})
+	}
+}
+
+func TestInstallerRejectsStaleDex(t *testing.T) {
+	cmd, dir := installerCommand(t, "--domain", "apps.example.com")
+	if err := os.WriteFile(filepath.Join(dir, "stale"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.CombinedOutput()
+	if err == nil || strings.Contains(string(out), "Slipway is up") || !strings.Contains(string(out), "ingress not ready") {
+		t.Fatalf("expected a bounded failure for the wrong issuer: %s", out)
 	}
 }
 
